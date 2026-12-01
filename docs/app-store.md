@@ -23,10 +23,9 @@ already in the repository, then the steps outside it, in order.
 
 1. **Apple Developer Program.** The team (`7R6QL53THM`) already signs with
    App Groups and iCloud, which needs the paid membership, so this is done.
-2. **Publish the two pages.** GitHub ▸ Settings ▸ Pages ▸ Deploy from branch,
-   `main`, folder `/docs`. The URLs become
-   `https://christoffermattssonlangseth.github.io/grepp/privacy` and
-   `.../support`. Any host works; App Store Connect only needs the links.
+2. **The two pages** are published at https://getgrepp.app/privacy.html and
+   https://getgrepp.app/support.html (`site/`, deployed by
+   `.github/workflows/pages.yml`).
 3. **App Store Connect record.** appstoreconnect.apple.com ▸ My Apps ▸ + ▸ New
    App: iOS, name **Grepp**, primary language, bundle ID `CML.LiftLog` (the
    existing one; the App Store name is separate from the bundle ID), SKU
@@ -37,9 +36,9 @@ already in the repository, then the steps outside it, in order.
    Category Health & Fitness. Age rating: answer the questionnaire, none apply.
 5. **Screenshots.** One 6.9-inch iPhone set is required; take them in the
    Simulator (iPhone 17 Pro Max or the largest listed) with Cmd+S. Log, Coach,
-   Trends, History, the lock-screen rest clock. Optional sets for the 6.5-inch
-   and iPad are skipped by unchecking iPad in Xcode's target if you don't want
-   iPad review (set `TARGETED_DEVICE_FAMILY = 1`).
+   Trends, History, the lock-screen rest clock. 1.0 is iPhone only
+   (`TARGETED_DEVICE_FAMILY = 1`), so no iPad set is asked for; iPad can be
+   added in a later version, but never taken away once shipped.
 6. **App privacy.** Answer "Data not collected". It is true of the developer;
    the policy explains what the lifter sends to their own accounts.
 7. **Review notes.** Reviewers need to see the Coach. Either paste a Claude

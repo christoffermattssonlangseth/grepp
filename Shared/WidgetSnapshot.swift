@@ -38,6 +38,12 @@ struct WidgetSnapshot: Codable, Equatable {
         return f.string(from: date) == addSetDay ? addSet : nil
     }
 
+    /// What the add-set button shows on `date`, as the tap hands it back.
+    func addSetShown(on date: Date) -> SameAgainIntent.Shown? {
+        guard let add = addSet(on: date), let addSetDay else { return nil }
+        return SameAgainIntent.Shown(lift: add.name, day: addSetDay, set: add.sets)
+    }
+
     /// Shared between the app and the widget. Must match both entitlements files.
     static let appGroup = "group.CML.LiftLog"
     /// Where a tap on the widget lands: the Log tab.

@@ -69,6 +69,11 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         /// Each lift merges as if logged on its day; the write's own date is
         /// the newest of them.
         case merge(sessions: [Session])
+        /// Whole sessions added at once, beside what each day already has: a
+        /// lift already logged on the day keeps its line and the imported one
+        /// joins it. A line exactly as it already stands is not doubled, so
+        /// a retry of one that landed adds nothing.
+        case importAlongside(sessions: [Session])
 
         static func move(name: String?, to date: Date) -> Operation {
             .move(name: name, toDay: Session.dateFormatter.string(from: date))
@@ -76,7 +81,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
 
         // The shape Swift synthesises for an enum, written out so a move
         // queued before days were kept as text — `to`, an instant — still reads.
-        private enum CodingKeys: String, CodingKey { case upsert, delete, move, merge }
+        private enum CodingKeys: String, CodingKey { case upsert, delete, move, merge, importAlongside }
         private enum ArgKeys: String, CodingKey { case _0, name, to, toDay, sessions }
 
         init(from decoder: Decoder) throws {
@@ -98,6 +103,9 @@ struct PendingWrite: Codable, Identifiable, Equatable {
             } else if c.contains(.merge) {
                 let a = try c.nestedContainer(keyedBy: ArgKeys.self, forKey: .merge)
                 self = .merge(sessions: try a.decode([Session].self, forKey: .sessions))
+            } else if c.contains(.importAlongside) {
+                let a = try c.nestedContainer(keyedBy: ArgKeys.self, forKey: .importAlongside)
+                self = .importAlongside(sessions: try a.decode([Session].self, forKey: .sessions))
             } else {
                 throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "Unknown operation"))
             }
@@ -119,6 +127,9 @@ struct PendingWrite: Codable, Identifiable, Equatable {
             case .merge(let sessions):
                 var a = c.nestedContainer(keyedBy: ArgKeys.self, forKey: .merge)
                 try a.encode(sessions, forKey: .sessions)
+            case .importAlongside(let sessions):
+                var a = c.nestedContainer(keyedBy: ArgKeys.self, forKey: .importAlongside)
+                try a.encode(sessions, forKey: .sessions)
             }
         }
     }
@@ -133,6 +144,13 @@ struct PendingWrite: Codable, Identifiable, Equatable {
     /// on. Nil for a fresh log, a whole-day move, and writes queued before
     /// lines were pinned, which act on the lift by name as they always did.
     var target: LineRef?
+    /// Queued before writes knew their destination, and assigned one by hand
+    /// later, after newer changes may have landed. It acts only where the log
+    /// still holds what it was made against: an edit only on the line it
+    /// edited, unchanged; a new line only where the lift isn't logged that
+    /// day; a delete only of its exact line; whole sessions only beside
+    /// what's there. Never over a change made since.
+    var cautious = false
 
     /// The day as a date: local midnight of it, wherever the phone is now.
     var date: Date { Session.dateFormatter.date(from: day) ?? Date.distantPast }
@@ -149,7 +167,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         self.target = target
     }
 
-    private enum CodingKeys: String, CodingKey { case id, operation, day, date, message, target }
+    private enum CodingKeys: String, CodingKey { case id, operation, day, date, message, target, cautious }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -157,6 +175,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         operation = try c.decode(Operation.self, forKey: .operation)
         message = try c.decode(String.self, forKey: .message)
         target = try c.decodeIfPresent(LineRef.self, forKey: .target)
+        cautious = try c.decodeIfPresent(Bool.self, forKey: .cautious) ?? false
         // Queued before days were kept as text: the best that can be done
         // is the day that instant is here.
         if let day = try c.decodeIfPresent(String.self, forKey: .day) {
@@ -173,6 +192,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         try c.encode(day, forKey: .day)
         try c.encode(message, forKey: .message)
         try c.encodeIfPresent(target, forKey: .target)
+        if cautious { try c.encode(true, forKey: .cautious) }
     }
 
     /// The exercise name this write concerns — for showing the queue in the UI.
@@ -181,7 +201,8 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case .upsert(let entry): return entry.name
         case .delete(let name): return name
         case .move(let name, _): return name ?? "the day"
-        case .merge(let sessions): return "\(sessions.count) \(sessions.count == 1 ? "session" : "sessions")"
+        case .merge(let sessions), .importAlongside(let sessions):
+            return "\(sessions.count) \(sessions.count == 1 ? "session" : "sessions")"
         }
     }
 }
@@ -252,6 +273,53 @@ extension WorkoutParser {
         }
     }
 
+    /// Lines onto a day beside what it has. Counted like `union`: a line
+    /// already there as many times as the batch has it adds nothing more.
+    private static func addAlongside(_ entries: [ExerciseEntry], onDay key: String, into base: inout [Session]) {
+        guard !entries.isEmpty else { return }
+        if !base.contains(where: { $0.dateString == key }) {
+            guard let date = Session.dateFormatter.date(from: key) else { return }
+            base.append(Session(date: date, exercises: []))
+            base.sort { $0.date < $1.date }
+        }
+        guard let idx = base.firstIndex(where: { $0.dateString == key }) else { return }
+        var standing: [String: Int] = [:]
+        for e in base[idx].exercises { standing[e.line(date: key), default: 0] += 1 }
+        for entry in entries {
+            let line = entry.line(date: key)
+            if let n = standing[line], n > 0 { standing[line] = n - 1 } else { base[idx].exercises.append(entry) }
+        }
+    }
+
+    /// One imported lift that lands on a day that already has the lift: the
+    /// line there now, and the one the import brings.
+    struct ImportCollision: Equatable {
+        var day: String
+        var existing: ExerciseEntry
+        var incoming: ExerciseEntry
+    }
+
+    /// Where an import would meet lines already logged: replaced by a plain
+    /// merge, kept beside by `importAlongside`. A line identical to one there
+    /// is no collision — either way it stays once.
+    static func importCollisions(_ incoming: [Session], with existing: [Session]) -> [ImportCollision] {
+        var out: [ImportCollision] = []
+        for session in incoming {
+            let day = session.dateString
+            guard let there = existing.first(where: { $0.dateString == day }) else { continue }
+            var taken = Set<Int>()
+            for entry in session.exercises {
+                let same = there.exercises.indices.filter { !taken.contains($0) && Analytics.matches(there.exercises[$0].name, entry.name) }
+                guard let i = same.first else { continue }
+                taken.insert(i)
+                if there.exercises[i].line(date: day) != entry.line(date: day) {
+                    out.append(ImportCollision(day: day, existing: there.exercises[i], incoming: entry))
+                }
+            }
+        }
+        return out
+    }
+
     /// Remove an exercise from a day (case-insensitive). Drops the whole session if
     /// it becomes empty. A no-op if the date or exercise isn't present.
     ///
@@ -305,6 +373,7 @@ extension WorkoutParser {
 
     /// Apply one pending write to a session array.
     static func apply(_ write: PendingWrite, to base: inout [Session]) {
+        if write.cautious { return applyCautiously(write, to: &base) }
         switch write.operation {
         case .upsert(let entry): merge(entry, onDay: write.day, replacing: write.target, into: &base)
         case .delete(let name): remove(name, onDay: write.day, line: write.target, from: &base)
@@ -312,6 +381,34 @@ extension WorkoutParser {
             move(name, onDay: write.day, line: write.target, toDay: destination, in: &base)
         case .merge(let sessions):
             for session in sessions { mergeBatch(session.exercises, onDay: session.dateString, into: &base) }
+        case .importAlongside(let sessions):
+            for session in sessions { addAlongside(session.exercises, onDay: session.dateString, into: &base) }
+        }
+    }
+
+    /// A `cautious` write: only where the log is still as it was made against.
+    private static func applyCautiously(_ write: PendingWrite, to base: inout [Session]) {
+        let day = base.first { $0.dateString == write.day }?.exercises ?? []
+        func lineStands(_ target: LineRef?) -> Bool {
+            guard let target, target.day == write.day else { return false }
+            return target.exactIndex(in: day) != nil
+        }
+        switch write.operation {
+        case .upsert(let entry):
+            if write.target != nil {
+                guard lineStands(write.target) else { return }
+            } else {
+                guard !day.contains(where: { Analytics.matches($0.name, entry.name) }) else { return }
+            }
+            merge(entry, onDay: write.day, replacing: write.target, into: &base)
+        case .delete(let name):
+            guard lineStands(write.target) else { return }
+            remove(name, onDay: write.day, line: write.target, from: &base)
+        case .move(let name, let destination):
+            if name != nil { guard lineStands(write.target) else { return } }
+            move(name, onDay: write.day, line: write.target, toDay: destination, in: &base)
+        case .merge(let sessions), .importAlongside(let sessions):
+            for session in sessions { addAlongside(session.exercises, onDay: session.dateString, into: &base) }
         }
     }
 

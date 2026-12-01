@@ -120,6 +120,9 @@ struct VelocitySet: Equatable, Codable {
         }
     }
 
+    /// The most reps one handoff may carry.
+    static let maxReps = 100
+
     /// The version of the handoff this build speaks.
     static let contractVersion = 1
     static let measureScheme = "barvelo"
@@ -256,15 +259,21 @@ struct VelocitySet: Equatable, Codable {
         func value(_ key: String) -> String? {
             items.first(where: { $0.name == key })?.value?.trimmingCharacters(in: .whitespaces)
         }
+        // Every number finite: `nan` and `inf` read as Doubles, but nothing
+        // measured is either, and one can't be saved — a set holding one
+        // would fail to encode wherever it's kept.
         func numbers(_ key: String) -> [Double]? {
             guard let raw = value(key), !raw.isEmpty else { return [] }
             let parsed = raw.split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) }
-            guard parsed.allSatisfy({ $0 != nil }) else { return nil }
+            guard parsed.allSatisfy({ $0?.isFinite == true }) else { return nil }
             return parsed.compactMap { $0 }
         }
+        // Speeds in m/s, range of motion in m: a bar moves well under 10 m/s
+        // and through well under 3 m; one rep each, at most a set's worth.
         guard let lift = value("lift"), !lift.isEmpty,
-              let mcv = numbers("mcv"), !mcv.isEmpty, mcv.allSatisfy({ $0 > 0 && $0 < 10 }),
-              let peak = numbers("peak"), let rom = numbers("rom")
+              let mcv = numbers("mcv"), !mcv.isEmpty, mcv.count <= Self.maxReps, mcv.allSatisfy({ $0 > 0 && $0 < 10 }),
+              let peak = numbers("peak"), peak.count <= Self.maxReps, peak.allSatisfy({ $0 >= 0 && $0 < 20 }),
+              let rom = numbers("rom"), rom.count <= Self.maxReps, rom.allSatisfy({ $0 >= 0 && $0 < 3 })
         else { return nil }
 
         // No `v` is a BarVelo from before versions: version 1.

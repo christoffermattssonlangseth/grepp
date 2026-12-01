@@ -17,6 +17,12 @@ struct BriefView: View {
     /// Edits in progress, seeded from the loaded files. Kept separate from the
     /// store so a background refresh can't overwrite what you're typing.
     @State private var drafts: [Store.BriefFile: String] = [:]
+    /// What each draft started from — the file's place and text when it was
+    /// seeded — so a save can tell whether the file changed meanwhile.
+    @State private var bases: [Store.BriefFile: Store.BriefSnapshot] = [:]
+    /// Files whose save was refused because they changed since opening: the
+    /// lifter picks which version stands.
+    @State private var conflicted: Set<Store.BriefFile> = []
     @State private var saving: Store.BriefFile?
     /// Keyed by file: a failure saving one must not surface under the other.
     @State private var saveErrors: [Store.BriefFile: String] = [:]
@@ -87,6 +93,7 @@ struct BriefView: View {
     private func seedDrafts() {
         for file in Store.BriefFile.editable where drafts[file] == nil {
             drafts[file] = store.text(for: file)
+            bases[file] = store.snapshot(for: file)
         }
     }
 
@@ -170,6 +177,26 @@ struct BriefView: View {
             if let message = saveErrors[file], saving != file {
                 Text(message).font(.caption2).foregroundStyle(Theme.warning)
             }
+
+            // Changed elsewhere since this opened: which version stands is
+            // the lifter's call, never a silent overwrite either way.
+            if conflicted.contains(file), saving != file {
+                HStack(spacing: 8) {
+                    Button("Use the file's version") { takeFile(file) }
+                        .buttonStyle(.panel)
+                    Button("Save mine over it", role: .destructive) {
+                        guard let now = store.overwriteBase(for: file, editing: bases[file]) else {
+                            saveErrors[file] = "\(store.path(for: file)) is another file now: Settings changed where it lives. Use the file's version to edit that one."
+                            return
+                        }
+                        bases[file] = now
+                        Task { await save(file) }
+                    }
+                    .buttonStyle(.panel)
+                }
+                .font(.caption.weight(.semibold))
+                .tint(Theme.accent)
+            }
         }
         .glassCard()
     }
@@ -177,13 +204,27 @@ struct BriefView: View {
     private func save(_ file: Store.BriefFile) async {
         saving = file
         saveErrors[file] = nil
-        if await store.save(draft(file), to: file) != .pushed {
-            saveErrors[file] = store.briefStatus
-        } else {
+        switch await store.save(draft(file), to: file, base: bases[file]) {
+        case .pushed:
             // Re-seed from what actually landed, so the button settles on "Saved"
             // rather than staying dirty over a trailing-newline difference.
             drafts[file] = store.text(for: file)
+            bases[file] = store.snapshot(for: file)
+            conflicted.remove(file)
+        case .conflict:
+            saveErrors[file] = store.briefStatus
+            conflicted.insert(file)
+        case .queued, .failed:
+            saveErrors[file] = store.briefStatus
         }
         saving = nil
+    }
+
+    /// Drop this draft for what the file holds now.
+    private func takeFile(_ file: Store.BriefFile) {
+        drafts[file] = store.text(for: file)
+        bases[file] = store.snapshot(for: file)
+        conflicted.remove(file)
+        saveErrors[file] = nil
     }
 }

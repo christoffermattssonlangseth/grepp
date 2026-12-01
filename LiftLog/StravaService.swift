@@ -23,10 +23,9 @@ final class StravaService: ObservableObject {
     @Published private(set) var isConfigured = false
 
     private static let service = "com.liftlog.strava"
-    private static let redirect = "grepp://localhost/strava"
     private static let scope = "activity:write"
 
-    struct Tokens: Codable {
+    nonisolated struct Tokens: Codable, Equatable, Sendable {
         var access: String
         var refresh: String
         var expiresAt: Date
@@ -41,6 +40,9 @@ final class StravaService: ObservableObject {
         /// The refresh token was refused — access revoked on Strava's side.
         /// The dead tokens are cleared; only a new sign-in helps.
         case revoked
+        /// The sign-in came back to the wrong place, or as the answer to
+        /// another attempt: not trusted, nothing connected.
+        case badCallback
         var errorDescription: String? {
             switch self {
             case .notConfigured:
@@ -50,6 +52,7 @@ final class StravaService: ObservableObject {
             case .noWriteScope:
                 return "Strava didn't grant permission to upload activities. Connect again and leave that box ticked."
             case .revoked: return "Strava access was revoked — reconnect in Settings."
+            case .badCallback: return "Strava's sign-in didn't come back as expected, so nothing was connected. Try connecting again."
             case .api(let status, let message):
                 switch status {
                 case 401: return "Strava rejected the connection — reconnect in Settings."
@@ -62,11 +65,11 @@ final class StravaService: ObservableObject {
     }
 
     init() {
-        athlete = tokens?.athlete
+        athlete = keeper.tokens?.athlete
         isConfigured = Self.secret("STRAVA_CLIENT_ID") != nil && Self.secret("STRAVA_CLIENT_SECRET") != nil
     }
 
-    var isConnected: Bool { tokens != nil }
+    var isConnected: Bool { keeper.tokens != nil }
 
     // MARK: - Configuration
 
@@ -91,80 +94,107 @@ final class StravaService: ObservableObject {
 
     // MARK: - Tokens
 
-    private var tokens: Tokens? {
-        get {
-            guard let raw = Keychain.get(account: "tokens", service: Self.service),
-                  let data = raw.data(using: .utf8) else { return nil }
-            return try? JSONDecoder().decode(Tokens.self, from: data)
-        }
-        set {
-            if let newValue, let data = try? JSONEncoder().encode(newValue),
-               let raw = String(data: data, encoding: .utf8) {
-                Keychain.set(raw, account: "tokens", service: Self.service)
-            } else {
-                Keychain.delete(account: "tokens", service: Self.service)
-            }
-            athlete = newValue?.athlete
+    /// The tokens, held so that a refresh out on the network can't undo a
+    /// disconnect or a new connection made meanwhile (`TokenKeeper`).
+    /// Written through to the Keychain.
+    private lazy var keeper = TokenKeeper<Tokens>(Self.storedTokens()) { [weak self] tokens in
+        Self.storeTokens(tokens)
+        self?.athlete = tokens?.athlete
+    }
+
+    private static func storedTokens() -> Tokens? {
+        guard let raw = Keychain.get(account: "tokens", service: service),
+              let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(Tokens.self, from: data)
+    }
+
+    private static func storeTokens(_ tokens: Tokens?) {
+        if let tokens, let data = try? JSONEncoder().encode(tokens),
+           let raw = String(data: data, encoding: .utf8) {
+            Keychain.set(raw, account: "tokens", service: service)
+        } else {
+            Keychain.delete(account: "tokens", service: service)
         }
     }
 
     /// Forget the tokens here and revoke them at Strava, so the app leaves
     /// the athlete's connected apps. The local forget doesn't wait on the
-    /// network: offline, disconnecting still disconnects.
+    /// network: offline, disconnecting still disconnects. A lapsed access
+    /// token is refreshed first for the revoke — Strava refuses a dead one —
+    /// and the refreshed tokens are never kept.
     func disconnect() {
-        guard let current = tokens else { return }
-        tokens = nil
+        guard let current = keeper.tokens else { return }
+        keeper.replace(nil)
         Task {
+            var access = current.access
+            if current.expiresAt.timeIntervalSinceNow <= 60,
+               let fresh = try? await exchange(["grant_type": "refresh_token", "refresh_token": current.refresh]) {
+                access = fresh.access
+            }
             _ = try? await call("POST", URL(string: "https://www.strava.com/oauth/deauthorize")!,
-                                form: ["access_token": current.access], token: nil)
+                                form: ["access_token": access], token: nil)
         }
     }
 
     // MARK: - OAuth
 
     /// Open Strava's consent page in a sheet and trade the code for tokens.
+    /// Each attempt carries its own random `state`; a callback that doesn't
+    /// answer it, or doesn't come back to this app's redirect, is refused.
     func connect() async throws {
         guard let id = Self.secret("STRAVA_CLIENT_ID"), Self.secret("STRAVA_CLIENT_SECRET") != nil else {
             throw StravaError.notConfigured
         }
-        var parts = URLComponents(string: "https://www.strava.com/oauth/authorize")!
-        parts.queryItems = [
-            .init(name: "client_id", value: id),
-            .init(name: "redirect_uri", value: Self.redirect),
-            .init(name: "response_type", value: "code"),
-            .init(name: "approval_prompt", value: "auto"),
-            .init(name: "scope", value: Self.scope),
-        ]
-        let callback = try await WebAuth.run(url: parts.url!, scheme: "grepp")
-        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        guard let code = items.first(where: { $0.name == "code" })?.value else {
+        let state = StravaOAuth.newState()
+        let url = StravaOAuth.authorizeURL(clientID: id, scope: Self.scope, state: state)
+        let callback = try await WebAuth.run(url: url, scheme: "grepp", cancelled: StravaError.cancelled)
+        let code: String
+        do {
+            code = try StravaOAuth.code(from: callback, expectedState: state, requiredScope: Self.scope)
+        } catch StravaOAuth.CallbackError.denied {
             throw StravaError.cancelled
+        } catch StravaOAuth.CallbackError.noWriteScope {
+            // The consent page lets the athlete untick the upload permission; a
+            // connection without it would only fail later, at the first post.
+            throw StravaError.noWriteScope
+        } catch {
+            throw StravaError.badCallback
         }
-        // The consent page lets the athlete untick the upload permission; a
-        // connection without it would only fail later, at the first post.
-        let granted = items.first(where: { $0.name == "scope" })?.value?.split(separator: ",") ?? []
-        guard granted.contains(Substring(Self.scope)) else { throw StravaError.noWriteScope }
         isBusy = true
         defer { isBusy = false }
-        tokens = try await exchange(["grant_type": "authorization_code", "code": code])
+        // Disconnecting (or connecting again) while the code is traded wins:
+        // these tokens are then not kept. Otherwise they're the newest
+        // connection, and any refresh still out for older tokens is dropped.
+        let generation = keeper.generation
+        let fresh = try await exchange(["grant_type": "authorization_code", "code": code])
+        guard keeper.replace(fresh, ifStill: generation) else { throw StravaError.cancelled }
     }
 
     /// A valid access token, refreshed first if it has lapsed.
-    private func accessToken() async throws -> String {
-        guard let current = tokens else { throw StravaError.notConnected }
+    private func accessToken(retry: Bool = true) async throws -> String {
+        guard let current = keeper.tokens else { throw StravaError.notConnected }
         if current.expiresAt.timeIntervalSinceNow > 60 { return current.access }
-        var refreshed: Tokens
+        let generation = keeper.generation
         do {
-            refreshed = try await exchange(["grant_type": "refresh_token", "refresh_token": current.refresh])
+            let fresh = try await keeper.refresh { [weak self] old in
+                guard let self else { throw StravaError.notConnected }
+                var refreshed = try await self.exchange(["grant_type": "refresh_token", "refresh_token": old.refresh])
+                refreshed.athlete = old.athlete   // a refresh doesn't return the athlete
+                return refreshed
+            }
+            return fresh.access
+        } catch TokenKeeper<Tokens>.KeeperError.superseded where retry {
+            // Disconnected or reconnected meanwhile: ask what's held now.
+            return try await accessToken(retry: false)
+        } catch TokenKeeper<Tokens>.KeeperError.superseded, TokenKeeper<Tokens>.KeeperError.notConnected {
+            throw StravaError.notConnected
         } catch StravaError.api(let status, _) where status == 400 || status == 401 {
             // A refused refresh token means access was revoked on Strava (or
-            // the API app deleted): it won't work again, so drop it and say so.
-            tokens = nil
+            // the API app deleted): it won't work again, so drop it and say so
+            // — unless a new connection has replaced it meanwhile.
+            keeper.replace(nil, ifStill: generation)
             throw StravaError.revoked
         }
-        refreshed.athlete = current.athlete   // a refresh doesn't return the athlete
-        tokens = refreshed
-        return refreshed.access
     }
 
     private func exchange(_ params: [String: String]) async throws -> Tokens {
@@ -247,19 +277,20 @@ final class StravaService: ObservableObject {
     }
 }
 
-/// The system sign-in sheet, wrapped for async/await.
-private enum WebAuth {
+/// The system sign-in sheet, wrapped for async/await. Strava and Google
+/// Drive sign in through it.
+enum WebAuth {
     /// Held while the sheet is up: a session nothing retains can be torn
     /// down under the user.
     @MainActor private static var current: ASWebAuthenticationSession?
 
     @MainActor
-    static func run(url: URL, scheme: String) async throws -> URL {
+    static func run(url: URL, scheme: String, cancelled: Error) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: url, callback: .customScheme(scheme)) { callback, error in
                 Task { @MainActor in current = nil }
                 if let callback { continuation.resume(returning: callback) }
-                else { continuation.resume(throwing: StravaService.StravaError.cancelled) }
+                else { continuation.resume(throwing: cancelled) }
             }
             session.presentationContextProvider = Anchor.shared
             session.prefersEphemeralWebBrowserSession = false
@@ -277,7 +308,7 @@ private enum WebAuth {
             // The sheet is only ever asked for from a button on screen, so a
             // window exists; without one there is nothing to present from anyway.
             guard let window = scenes.flatMap(\.windows).first else {
-                preconditionFailure("Strava sign-in needs a window")
+                preconditionFailure("Sign-in needs a window")
             }
             return window
         }

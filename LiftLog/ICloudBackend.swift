@@ -83,13 +83,15 @@ nonisolated struct ICloudBackend: LogBackend {
                     // Two devices wrote while apart and iCloud kept both: the
                     // read is both, so neither device's sets are lost. The
                     // version names the conflicts, and the write that carries
-                    // this content is what marks them resolved.
-                    for conflict in NSFileVersion.unresolvedConflictVersionsOfItem(at: readURL) ?? [] {
-                        if let other = (try? Data(contentsOf: conflict.url)).flatMap({ String(data: $0, encoding: .utf8) }) {
-                            content = WorkoutParser.union(content, other)
-                        }
-                    }
-                    result = LogFile(content: content, version: Self.version(of: readURL))
+                    // this content is what marks them resolved. A copy that
+                    // can't be read is not in the content, so it is held:
+                    // no write resolves or removes it.
+                    // The token is made from the very copies merged here, so
+                    // it names nothing the content doesn't hold.
+                    let copies = Self.conflicts(at: readURL)
+                    for copy in copies { if let other = copy.text { content = WorkoutParser.union(content, other) } }
+                    result = LogFile(content: content, version: Self.version(of: readURL, copies: copies),
+                                     heldConflicts: copies.filter { $0.text == nil }.count)
                 } catch {
                     failure = error
                 }
@@ -128,7 +130,8 @@ nonisolated struct ICloudBackend: LogBackend {
                 // none, which on a fresh install is the whole log syncing down.
                 // A conflict that turned up since the read changes the version
                 // too, so its lines are read in before anything is written.
-                if fm.fileExists(atPath: writeURL.path), version == nil || Self.version(of: writeURL) != version {
+                let copies = Self.conflicts(at: writeURL)
+                if fm.fileExists(atPath: writeURL.path), version == nil || Self.version(of: writeURL, copies: copies) != version {
                     failure = ICloudError.stale
                     return
                 }
@@ -138,13 +141,21 @@ nonisolated struct ICloudBackend: LogBackend {
                 }
                 do {
                     try Data(content.utf8).write(to: writeURL, options: .atomic)
-                    // The content was read with the conflicts merged in, and
-                    // the version check says they're the same ones: settled.
-                    for conflict in NSFileVersion.unresolvedConflictVersionsOfItem(at: writeURL) ?? [] {
-                        conflict.isResolved = true
+                    // Settled: only the copies the read merged into this
+                    // content, by the token it handed out. One it couldn't
+                    // read, or one that arrived since, stays unresolved —
+                    // and then so do the file's other versions, since
+                    // clearing them would delete it.
+                    // Taken again after the write, so a copy that arrived
+                    // during it is in the list and kept.
+                    let after = Self.conflicts(at: writeURL)
+                    let now = after.map(\.copy)
+                    let settle = Set(ConflictToken.resolvable(now, token: version ?? "").map(\.id))
+                    for c in after where settle.contains(c.copy.id) { c.version.isResolved = true }
+                    if ConflictToken.mayClearVersions(now, token: version ?? "") {
+                        try? NSFileVersion.removeOtherVersionsOfItem(at: writeURL)
                     }
-                    try? NSFileVersion.removeOtherVersionsOfItem(at: writeURL)
-                    written = Self.version(of: writeURL)
+                    written = Self.version(of: writeURL, copies: Self.conflicts(at: writeURL))
                 } catch {
                     failure = error
                 }
@@ -155,18 +166,29 @@ nonisolated struct ICloudBackend: LogBackend {
         }.value
     }
 
-    /// Modification date to the millisecond, as the version token — and, when
-    /// iCloud holds unresolved conflict copies, how many and the newest, so a
-    /// write can't settle conflicts its content never saw.
-    private static func version(of url: URL) -> String {
+    /// The version token (`ConflictToken`): the modification date to the
+    /// millisecond, and each unresolved conflict copy by identity, marked
+    /// merged or not — so a write can't settle a copy its content never saw.
+    private static func version(of url: URL, copies: [Conflict]) -> String {
         let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-        var token = String(Int64(date.timeIntervalSince1970 * 1000))
-        let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []
-        if !conflicts.isEmpty {
-            let newest = conflicts.compactMap(\.modificationDate).max() ?? .distantPast
-            token += "+\(conflicts.count)@\(Int64(newest.timeIntervalSince1970 * 1000))"
+        return ConflictToken.make(modified: Int64(date.timeIntervalSince1970 * 1000), copies: copies.map(\.copy))
+    }
+
+    /// One unresolved conflict copy, its identity, and its text when it reads.
+    private struct Conflict {
+        var version: NSFileVersion
+        var copy: ConflictToken.Copy
+        var text: String?
+    }
+
+    /// The unresolved conflict copies of the file. A copy is known by where
+    /// iCloud stores it and when it was saved, which no other copy shares.
+    private static func conflicts(at url: URL) -> [Conflict] {
+        (NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []).map { v in
+            let ms = Int64((v.modificationDate ?? .distantPast).timeIntervalSince1970 * 1000)
+            let text = (try? Data(contentsOf: v.url)).flatMap { String(data: $0, encoding: .utf8) }
+            return Conflict(version: v, copy: .init(id: "\(v.url.path)@\(ms)", readable: text != nil), text: text)
         }
-        return token
     }
 
     /// The `.name.icloud` stand-in an older iCloud leaves for a file that

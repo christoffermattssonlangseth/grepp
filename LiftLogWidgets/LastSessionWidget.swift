@@ -145,13 +145,13 @@ struct LastSessionView: View {
     /// lifts. With a lift in the fields today: the heading and its button.
     @ViewBuilder
     private var rectangular: some View {
-        if let add = entry.snapshot?.addSet(on: entry.date) {
+        if let add = entry.snapshot?.addSet(on: entry.date), let shown = entry.snapshot?.addSetShown(on: entry.date) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Barbell(height: 8, color: .primary).widgetAccentable()
                     Text("now").font(.system(size: 11, weight: .heavy)).tracking(1)
                 }
-                Button(intent: SameAgainIntent(fromWidget: true)) {
+                Button(intent: SameAgainIntent(shown: shown)) {
                     Label("\(Brand.readableName(add.name)) \(add.sets)", systemImage: "plus")
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
@@ -274,7 +274,10 @@ struct LastSessionView: View {
 
     /// Lands the next set in the app, without opening it: "+ squat 100x5".
     private func addSetButton(_ add: WidgetSnapshot.Line, showsName: Bool = true) -> some View {
-        Button(intent: SameAgainIntent(fromWidget: true)) {
+        // Names what it shows, so the app lands this set or none.
+        let shown = entry.snapshot?.addSetShown(on: entry.date)
+            ?? SameAgainIntent.Shown(lift: add.name, day: "", set: add.sets)
+        return Button(intent: SameAgainIntent(shown: shown)) {
             HStack(spacing: 5) {
                 Image(systemName: "plus")
                     .font(.caption.weight(.heavy))

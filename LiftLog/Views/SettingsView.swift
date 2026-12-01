@@ -15,6 +15,8 @@ struct SettingsView: View {
     @AppStorage(Prefs.muscleMap) private var muscleMap = MuscleMap()
     @AppStorage(Prefs.trueBlack) private var trueBlack = false
     @StateObject private var strava = StravaService.shared
+    @ObservedObject private var drive = GoogleDrive.shared
+    @State private var driveError: String?
     /// Strava off means none of it: no post button, no marks in History, no
     /// backfill — the connection and keys are kept for when it comes back.
     @AppStorage(Prefs.stravaEnabled) private var stravaEnabled = true
@@ -32,6 +34,9 @@ struct SettingsView: View {
     @State private var stravaSecret = ""
     @State private var backfillStatus: String?
     @State private var backfilling = false
+    @State private var confirmingLegacyDiscard = false
+    @State private var discardingStranded: Store.Stranded?
+    @State private var legacyError: String?
     @AppStorage(Prefs.plateInventory) private var inventory = PlateInventory.standard
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -44,6 +49,8 @@ struct SettingsView: View {
                 VStack(spacing: 16) {
                     settingsHeader
                     if !store.pending.isEmpty { pendingCard }
+                    if let legacy = store.legacySummary { legacyCard(legacy) }
+                    ForEach(store.stranded) { strandedCard($0) }
                     storageCard
                     gymCard
                     appearanceCard
@@ -70,6 +77,17 @@ struct SettingsView: View {
                     .font(.body.weight(.semibold))
                 }
             }
+            .confirmationDialog("Discard what's waiting for \(discardingStranded?.destination.place ?? "that file")?",
+                                isPresented: Binding(get: { discardingStranded != nil },
+                                                     set: { if !$0 { discardingStranded = nil } }),
+                                titleVisibility: .visible) {
+                Button("Discard", role: .destructive) {
+                    if let item = discardingStranded { store.discardStranded(item) }
+                    discardingStranded = nil
+                }
+            } message: {
+                Text("It was never synced, so it's gone from every device.")
+            }
             .sheet(isPresented: $showingIntake) {
                 IntakeView().environmentObject(store)
             }
@@ -82,9 +100,11 @@ struct SettingsView: View {
     // MARK: - Header
 
     private var settingsHeader: some View {
-        let source = store.storage == .icloud
-            ? "iCloud Drive · \(store.path)"
-            : (store.repo.isEmpty ? "GitHub · not configured" : "\(store.owner)/\(store.repo)")
+        let source: String = switch store.storage {
+        case .icloud: "iCloud Drive · \(store.path)"
+        case .github: store.repo.isEmpty ? "GitHub · not configured" : "\(store.owner)/\(store.repo)"
+        case .drive: drive.email.map { "Google Drive · \($0)" } ?? "Google Drive · signed out"
+        }
         return ScreenHeader(
             "Settings",
             subtitle: source,
@@ -104,6 +124,77 @@ struct SettingsView: View {
     }
 
     // MARK: - Pending sync
+
+    /// Writes from before this build that never said which repo or file they
+    /// were for. Never replayed on a guess: the lifter sends them to the repo
+    /// set now, or lets them go.
+    /// Entries queued for a file Settings no longer points at.
+    private func strandedCard(_ item: Store.Stranded) -> some View {
+        let what = item.kind == .pending
+            ? "^[\(item.count) change](inflect: true)"
+            : "^[\(item.count) velocity line](inflect: true)"
+        let now = item.kind == .pending ? store.logDestination.place : store.destination(for: .velocity).place
+        return Panel(glow: Theme.warning) {
+            VStack(alignment: .leading, spacing: 10) {
+                Eyebrow("waiting for another file")
+                Text(.init("\(what) saved offline for **\(item.destination.place)**, which Settings no longer points at. Point Settings back and they sync by themselves, or send them to the file it points at now."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("Send to \(now)") { store.sendStranded(item) }
+                        .buttonStyle(.panel)
+                    Button("Discard", role: .destructive) { discardingStranded = item }
+                        .buttonStyle(.panel)
+                }
+                .font(.caption.weight(.semibold))
+                .tint(Theme.accent)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func legacyCard(_ legacy: Store.LegacySummary) -> some View {
+        let target = legacy.needsRepo
+            ? (store.owner.isEmpty || store.repo.isEmpty ? nil : "\(store.owner)/\(store.repo)")
+            : "iCloud Drive"
+        var parts: [String] = []
+        if legacy.queuedWrites > 0 { parts.append("^[\(legacy.queuedWrites) change](inflect: true)") }
+        if legacy.velocityLines > 0 { parts.append("^[\(legacy.velocityLines) velocity line](inflect: true)") }
+        let what = parts.joined(separator: " and ")
+        return Panel(glow: Theme.warning) {
+            VStack(alignment: .leading, spacing: 10) {
+                Eyebrow("from before the update")
+                Text(.init("\(what) saved offline before this update, not yet synced. They don't say which repo they were for, so they wait here rather than land in the wrong one."))
+                    .font(.caption)
+                if !legacy.places.isEmpty {
+                    Text(legacy.places.joined(separator: " · "))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.dim)
+                }
+                HStack(spacing: 8) {
+                    Button(target.map { "Send to \($0)" } ?? "Set a repo first") {
+                        legacyError = store.assignLegacy() ? nil : "Set the owner and repo they belong to above, then send them."
+                    }
+                    .buttonStyle(.panelProminent)
+                    .tint(Theme.accent)
+                    .disabled(target == nil)
+                    Button("Discard", role: .destructive) { confirmingLegacyDiscard = true }
+                        .buttonStyle(.panel)
+                }
+                .font(.subheadline.weight(.semibold))
+                if let legacyError {
+                    Text(legacyError).font(.caption2).foregroundStyle(Theme.warning)
+                }
+            }
+        }
+        .confirmationDialog("Discard \(legacy.queuedWrites + legacy.velocityLines) unsynced entries?",
+                            isPresented: $confirmingLegacyDiscard, titleVisibility: .visible) {
+            Button("Discard", role: .destructive) { store.discardLegacy() }
+            Button("Keep", role: .cancel) {}
+        } message: {
+            Text("They never reached the log, and can't be got back.")
+        }
+    }
 
     private var pendingCard: some View {
         Panel(glow: Theme.warning) {
@@ -156,11 +247,10 @@ struct SettingsView: View {
         Panel(glow: Theme.accent) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    IconBadge(systemName: store.storage == .icloud ? "icloud" : "chevron.left.forwardslash.chevron.right",
-                              color: Theme.accent, size: 32)
+                    IconBadge(systemName: storageIcon, color: Theme.accent, size: 32)
                     VStack(alignment: .leading, spacing: 1) {
                         Eyebrow("where the log lives")
-                        Text(store.storage == .icloud ? "iCloud Drive" : "GitHub Repository")
+                        Text(store.storage == .github ? "GitHub Repository" : store.storage.title)
                             .font(.system(size: 15, weight: .semibold))
                     }
                     Spacer()
@@ -170,11 +260,16 @@ struct SettingsView: View {
                     get: { store.storage },
                     set: { store.storage = $0; Task { await store.load() } }
                 )) {
-                    ForEach(Store.Storage.allCases) { Text($0.title).tag($0) }
+                    // Google Drive only in a build that has its client ID.
+                    ForEach(Store.Storage.allCases.filter { $0 != .drive || GoogleDrive.isConfigured || store.storage == .drive }) {
+                        Text($0.title).tag($0)
+                    }
                 }
                 .pickerStyle(.segmented)
 
-                if store.storage == .icloud {
+                if store.storage == .drive {
+                    driveSettings
+                } else if store.storage == .icloud {
                     labeled("file", text: $store.path, placeholder: "training.md")
                     Text("In iCloud Drive, in a Grepp folder you can open from the Files app. Synced by Apple; nothing leaves your account.")
                         .font(.caption)
@@ -203,6 +298,74 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.dim)
                 }
             }
+        }
+    }
+
+    private var storageIcon: String {
+        switch store.storage {
+        case .icloud: return "icloud"
+        case .github: return "chevron.left.forwardslash.chevron.right"
+        case .drive: return "externaldrive.connected.to.line.below"
+        }
+    }
+
+    /// Google Drive: the account, sign in or out, and the file's name.
+    @ViewBuilder
+    private var driveSettings: some View {
+        if !GoogleDrive.isConfigured {
+            Text("Google Drive isn't set up in this build of Grepp.")
+                .font(.caption)
+                .foregroundStyle(Theme.warning)
+        } else if let email = drive.email {
+            HStack {
+                Text(email.isEmpty ? "Signed in" : email)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Sign out", role: .destructive) {
+                    drive.signOut()
+                    // The screen moves off this account's file.
+                    store.storage = .drive
+                }
+                .font(.subheadline)
+            }
+            .padding(12)
+            .insetTile()
+        } else {
+            Button {
+                Task { await signInToDrive() }
+            } label: {
+                HStack(spacing: 8) {
+                    if drive.isBusy { ProgressView().controlSize(.small) }
+                    Text("Sign in with Google")
+                        .font(.subheadline.weight(.bold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.panelProminent)
+            .disabled(drive.isBusy)
+        }
+        labeled("file", text: $store.path, placeholder: "training.md")
+        Text("In a Grepp folder in your Google Drive. Grepp can only see the files it made there, nothing else in your Drive.")
+            .font(.caption)
+            .foregroundStyle(Theme.dim)
+        if let driveError {
+            Text(driveError).font(.caption2).foregroundStyle(Theme.warning)
+        }
+    }
+
+    private func signInToDrive() async {
+        driveError = nil
+        do {
+            try await drive.signIn()
+            store.storage = .drive
+            await store.load()
+        } catch GoogleDrive.DriveError.cancelled {
+            // Closed the sheet: nothing to say.
+        } catch {
+            driveError = error.localizedDescription
         }
     }
 
@@ -489,7 +652,22 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.dim)
                 }
+                // Shown folded or not: a shared path stops saves to that file.
+                ForEach(pathCollisions, id: \.self) { warning in
+                    Text(warning)
+                        .font(.caption)
+                        .foregroundStyle(Theme.warning)
+                }
             }
+        }
+    }
+
+    /// One line per brief file whose path is also the log's or another
+    /// file's. Those files are neither read nor saved until it's fixed.
+    private var pathCollisions: [String] {
+        Store.BriefFile.allCases.compactMap { file in
+            guard file != .velocity || usesBarVelo, let other = store.collision(for: file) else { return nil }
+            return "\(store.path(for: file)) is also \(other): \(file.title.lowercased()) isn't read or saved until it has its own path."
         }
     }
 

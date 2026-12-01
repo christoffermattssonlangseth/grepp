@@ -54,3 +54,16 @@ struct SessionDraft: Codable, Equatable {
         nextPlanned ?? sets.last
     }
 }
+
+extension SessionDraft {
+    /// A tap on the widget's add-set button names what the button showed:
+    /// the lift, the day and the set. It lands only when the draft would
+    /// land exactly that, today — a widget left showing an earlier state
+    /// (another lift loaded since, the plan moved on, the day changed, a
+    /// backfill opened) must not add a set nobody saw.
+    func matchesWidgetTap(lift: String, day: String, set: String, now: Date = Date()) -> Bool {
+        guard !name.isEmpty, name == lift, let next = sameAgainSet, next.token == set else { return false }
+        let drafted = Session.dateFormatter.string(from: date)
+        return drafted == day && Session.dateFormatter.string(from: now) == day
+    }
+}

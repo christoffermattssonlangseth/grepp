@@ -613,10 +613,14 @@ struct CoachView: View {
                 Task {
                     savingProgram = true
                     programError = nil
-                    if await store.save(program, to: .program) == .pushed {
-                        savedProgramText = program
-                    } else {
-                        programError = store.briefStatus
+                    // Against program.md as this phone last had it: one changed
+                    // since — elsewhere, unseen — is asked about, not replaced.
+                    // The refusal takes in the new text, so a second tap is a
+                    // knowing replace.
+                    switch await store.save(program, to: .program, base: store.snapshot(for: .program)) {
+                    case .pushed: savedProgramText = program
+                    case .conflict: programError = store.briefStatus + " Tap again to replace it with this one."
+                    case .queued, .failed: programError = store.briefStatus
                     }
                     savingProgram = false
                 }
@@ -659,35 +663,69 @@ struct CoachView: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button {
-                Task {
-                    addingLog = true
-                    logError = nil
-                    if await store.importLog(sessions) != .failed {
-                        addedLog = lines
-                    } else {
-                        logError = store.status
+            // Lifts already logged on those days: the lifter picks whether the
+            // import replaces them or sits beside them — never a silent swap.
+            let collisions = added ? [] : store.importCollisions(sessions)
+            if !collisions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Already in your log on \(collisions.count == 1 ? "that day" : "those days"):")
+                        .font(.caption.weight(.semibold))
+                    ForEach(Array(collisions.prefix(6).enumerated()), id: \.offset) { _, c in
+                        Text("\(c.day) · \(c.existing.name) \(c.existing.sets.map(\.token).joined(separator: " ")) — import: \(c.incoming.sets.map(\.token).joined(separator: " "))")
+                            .font(.system(.caption2, design: .monospaced))
                     }
-                    addingLog = false
+                    if collisions.count > 6 {
+                        Text("and \(collisions.count - 6) more").font(.caption2)
+                    }
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    if addingLog { ProgressView().controlSize(.small) }
-                    Text(added ? "Added to your log" : "Add to my log")
-                        .font(.subheadline.weight(.bold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+                .foregroundStyle(Theme.warning)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.panelProminent)
-            .tint(added ? Color.secondary : Theme.accent)
-            .disabled(addingLog || added)
+
+            if collisions.isEmpty {
+                importButton(sessions, lines: lines, replacing: false, seen: collisions,
+                             title: added ? "Added to your log" : "Add to my log", prominent: true)
+            } else {
+                importButton(sessions, lines: lines, replacing: false, seen: collisions,
+                             title: "Keep both", prominent: true)
+                importButton(sessions, lines: lines, replacing: true, seen: collisions,
+                             title: "Replace what's there", prominent: false)
+            }
 
             if let logError {
                 Text(logError).font(.caption2).foregroundStyle(Theme.warning)
             }
         }
         .glassCard()
+    }
+
+    /// One way to add an import: beside what the days hold, or in place of it.
+    private func importButton(_ sessions: [Session], lines: String, replacing: Bool,
+                              seen: [WorkoutParser.ImportCollision],
+                              title: String, prominent: Bool) -> some View {
+        let added = addedLog == lines
+        return Button {
+            Task {
+                addingLog = true
+                logError = nil
+                switch await store.importLog(sessions, replacing: replacing, seen: seen) {
+                case .pushed, .queued: addedLog = lines
+                case .failed, .conflict: logError = store.status
+                }
+                addingLog = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if addingLog && prominent { ProgressView().controlSize(.small) }
+                Text(title)
+                    .font(.subheadline.weight(.bold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+        }
+        .buttonStyle(.panelProminent)
+        .tint(added ? Color.secondary : (prominent ? Theme.accent : Theme.warning))
+        .disabled(addingLog || added)
     }
 
     /// Findings the coach has written up. Saving numbers them and appends them to
@@ -803,10 +841,10 @@ struct CoachView: View {
                 Task {
                     savingGoals = true
                     saveError = nil
-                    if await store.save(goals, to: .goals) == .pushed {
-                        savedGoalsText = goals
-                    } else {
-                        saveError = store.briefStatus
+                    switch await store.save(goals, to: .goals, base: store.snapshot(for: .goals)) {
+                    case .pushed: savedGoalsText = goals
+                    case .conflict: saveError = store.briefStatus + " Tap again to replace it with these."
+                    case .queued, .failed: saveError = store.briefStatus
                     }
                     savingGoals = false
                 }

@@ -21,9 +21,15 @@ final class Store: ObservableObject {
     /// first-run choice; a phone that already had a repo configured before this
     /// existed keeps GitHub without being asked.
     enum Storage: String, CaseIterable, Identifiable {
-        case icloud, github
+        case icloud, github, drive
         var id: String { rawValue }
-        var title: String { self == .icloud ? "iCloud Drive" : "GitHub repo" }
+        var title: String {
+            switch self {
+            case .icloud: return "iCloud Drive"
+            case .github: return "GitHub repo"
+            case .drive: return "Google Drive"
+            }
+        }
     }
     @AppStorage("storage") private var storageRaw = ""
 
@@ -42,9 +48,14 @@ final class Store: ObservableObject {
     /// Nothing chosen and nothing configured: show the first-run choice.
     var needsSetup: Bool { storageRaw.isEmpty && owner.isEmpty && repo.isEmpty && token.isEmpty }
 
-    /// The brief files can be written: iCloud, or a GitHub repo with its token.
+    /// The brief files can be written: iCloud, a GitHub repo with its token,
+    /// or a signed-in Google Drive.
     var canWriteFiles: Bool {
-        storage == .icloud || (!owner.isEmpty && !repo.isEmpty && !token.isEmpty)
+        switch storage {
+        case .icloud: return true
+        case .github: return !owner.isEmpty && !repo.isEmpty && !token.isEmpty
+        case .drive: return GoogleDrive.shared.isSignedIn
+        }
     }
 
     // Config (token lives in Keychain, everything else in UserDefaults).
@@ -155,7 +166,7 @@ final class Store: ObservableObject {
     /// Kept until the Log tab has taken it into its draft, so a kill in
     /// between doesn't lose the set.
     @Published var velocityRequest: VelocitySet? {
-        didSet { defaults.set(velocityRequest.flatMap { try? JSONEncoder().encode($0) }, forKey: velocityRequestKey) }
+        didSet { SafeDefaults.store(velocityRequest, forKey: velocityRequestKey, in: defaults) }
     }
 
     /// Handoffs already taken, kept across launches. The same URL delivered
@@ -166,7 +177,7 @@ final class Store: ObservableObject {
             defaults.data(forKey: receivedVelocityKey)
                 .flatMap { try? JSONDecoder().decode(ReceivedVelocity.self, from: $0) } ?? ReceivedVelocity()
         }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: receivedVelocityKey) }
+        set { SafeDefaults.store(newValue, forKey: receivedVelocityKey, in: defaults) }
     }
 
     /// Take a `grepp://velocity` handoff: open the Log tab with the set. The
@@ -184,14 +195,15 @@ final class Store: ObservableObject {
         status = set.status(after: status)
     }
 
-    /// The velocity.md lines waiting to be written, kept per backend like the
-    /// log's own queue, and persisted so a relaunch doesn't lose them.
-    private var velocityOutbox: VelocityOutbox {
-        get {
-            defaults.data(forKey: velocityOutboxKey)
-                .flatMap { try? JSONDecoder().decode(VelocityOutbox.self, from: $0) } ?? VelocityOutbox()
-        }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: velocityOutboxKey) }
+    /// The velocity.md lines waiting to be written to the file at `dest`,
+    /// kept per destination like the log's own queue, and persisted so a
+    /// relaunch doesn't lose them.
+    private func velocityOutbox(for dest: FileDestination) -> VelocityOutbox {
+        defaults.data(forKey: dest.key(.outbox))
+            .flatMap { try? JSONDecoder().decode(VelocityOutbox.self, from: $0) } ?? VelocityOutbox()
+    }
+    private func setVelocityOutbox(_ box: VelocityOutbox, for dest: FileDestination) {
+        SafeDefaults.store(box, forKey: dest.key(.outbox), in: defaults)
     }
     /// The outbox's write in flight, so a save that wants the store waits for
     /// it rather than being refused as "still syncing".
@@ -201,9 +213,10 @@ final class Store: ObservableObject {
     /// soon as the store is free; never a reason for anything else to fail.
     func enqueueVelocity(_ sets: [VelocitySet]) {
         guard !sets.isEmpty else { return }
-        var box = velocityOutbox
+        let dest = velocityDestination
+        var box = velocityOutbox(for: dest)
         box.add(sets)
-        velocityOutbox = box
+        setVelocityOutbox(box, for: dest)
         flushVelocityOutbox()
     }
 
@@ -212,14 +225,17 @@ final class Store: ObservableObject {
     /// lines stay for the next try: after the next save or load that reaches
     /// the backend, or the app's return to the front.
     func flushVelocityOutbox() {
-        guard velocityFlush == nil, !isBusy, !needsSetup, !velocityOutbox.isEmpty else { return }
+        // The file the lines were queued for, kept across the writes: lines
+        // queued for one velocity.md never land in another.
+        let dest = velocityDestination
+        guard velocityFlush == nil, !isBusy, !needsSetup, !velocityOutbox(for: dest).isEmpty else { return }
         velocityFlush = Task {
             // Again while lines were added during a write that went through.
-            while !isBusy, case let batch = velocityOutbox, !batch.isEmpty {
-                guard await write(.velocity, merging: true, { batch.appending(to: $0) }) == .pushed else { break }
-                var box = velocityOutbox
+            while !isBusy, case let batch = velocityOutbox(for: dest), !batch.isEmpty {
+                guard await write(.velocity, to: dest, merging: true, { batch.appending(to: $0) }) == .pushed else { break }
+                var box = velocityOutbox(for: dest)
                 box.remove(delivered: batch)
-                velocityOutbox = box
+                setVelocityOutbox(box, for: dest)
             }
             velocityFlush = nil
         }
@@ -235,7 +251,9 @@ final class Store: ObservableObject {
     }
 
     /// The outcome of a `commit`, so callers don't have to sniff `status` text.
-    enum CommitResult { case pushed, queued, failed }
+    /// `conflict`: a brief save from an editor refused because the file
+    /// changed since the editor opened (see `save(_:to:base:)`).
+    enum CommitResult { case pushed, queued, failed, conflict }
 
     /// The four files that make up the coach's standing brief. One identity for
     /// each, so a screen can read, edit and save either without special-casing.
@@ -314,29 +332,234 @@ final class Store: ObservableObject {
         }
     }
 
-    // UserDefaults keys for the offline cache + queue — one set per backend,
-    // so a switch never shows one file's history under the other's name, or
-    // replays writes queued for GitHub into iCloud. The GitHub keys keep
-    // their first names so an existing install carries on.
-    private var keyPrefix: String { storage == .github ? "gh" : "icloud" }
-    /// The log's own cache and queue are per file too: pointing at another
-    /// path or branch must not judge that file by this one's history, or
-    /// replay this one's writes into it. The usual file keeps the plain keys
-    /// so an existing install carries on.
-    private var location: String {
-        let b = storage == .github ? branch : "main"
-        return path == "training.md" && b == "main" ? "" : "_\(b):\(path)"
+    // What the phone keeps about each file — the log's cache and queue, each
+    // brief file's cache, the velocity lines waiting — is keyed by the file's
+    // full destination: backend, repo, branch and path (`FileDestination`).
+    // Pointing at another repo, branch, path or backend must not judge that
+    // file by this one's history, or replay this one's writes into it.
+
+    /// Where a file at `filePath` is, as Settings has it right now. An
+    /// operation takes this once and keeps it across its awaits.
+    func destination(for filePath: String) -> FileDestination {
+        switch storage {
+        case .github: return .github(owner: owner, repo: repo, branch: branch, path: filePath)
+        case .icloud: return .icloud(path: filePath)
+        // The account signed in now: another account's file is another file.
+        case .drive: return .drive(account: GoogleDrive.shared.account ?? "", path: filePath)
+        }
     }
-    /// The location the queue and sessions in memory were read for.
-    private var loadedLocation: String?
-    private var cacheKey: String { "\(keyPrefix)\(location)_cache" }
-    private var coachingCacheKey: String { "\(keyPrefix)_coaching_cache" }
-    private var goalsCacheKey: String { "\(keyPrefix)_goals_cache" }
-    private var researchCacheKey: String { "\(keyPrefix)_research_cache" }
-    private var programCacheKey: String { "\(keyPrefix)_program_cache" }
-    private var velocityCacheKey: String { "\(keyPrefix)_velocity_cache" }
-    private var pendingKey: String { "\(keyPrefix)\(location)_pending" }
-    private var velocityOutboxKey: String { "\(keyPrefix)_velocity_outbox" }
+
+    func destination(for file: BriefFile) -> FileDestination { destination(for: path(for: file)) }
+
+    /// The log, as Settings has it now.
+    var logDestination: FileDestination { destination(for: path) }
+
+    /// The destination the queue and sessions in memory were read for.
+    private var loadedDestination: FileDestination?
+    private var velocityDestination: FileDestination { destination(for: .velocity) }
+
+    /// Before keys named the destination they named only the backend and, for
+    /// the log, branch and path. The iCloud log's keys say all of where they
+    /// belong and move once to the new keys. The rest — any GitHub key, which
+    /// never named the repo; the brief caches and velocity outbox, which never
+    /// named a path — stay under their old keys, never replayed anywhere,
+    /// until the lifter assigns them (`assignLegacy`) or discards them. See
+    /// `LegacyStorageKeys`.
+    private let storageKeysMigratedKey = "storage_keys_v3"
+    private func migrateLegacyStorageKeys() {
+        guard !defaults.bool(forKey: storageKeysMigratedKey) else { return }
+        let keys = Array(defaults.dictionaryRepresentation().keys)
+        for (from, to) in LegacyStorageKeys.automaticMigrations(existing: keys) {
+            if defaults.object(forKey: to) == nil, let value = defaults.object(forKey: from) {
+                defaults.set(value, forKey: to)
+            }
+            defaults.removeObject(forKey: from)
+        }
+        // Caches alone are worth nothing to recover — a load fetches them
+        // again — and shown under a guessed repo they'd be another file's
+        // history. With nothing queued among them, they go.
+        // Queues and outboxes are never dropped here, even ones that look
+        // empty or don't read: only the lifter discards those.
+        let left = LegacyStorageKeys.unassigned(existing: keys)
+        if !left.contains(where: isRecoverable) {
+            for legacy in left where !Self.holdsWrites(legacy) { defaults.removeObject(forKey: legacy.key) }
+        }
+        defaults.set(true, forKey: storageKeysMigratedKey)
+    }
+
+    /// A queue or an outbox, as opposed to a cache.
+    private static func holdsWrites(_ legacy: LegacyStorageKeys.Legacy) -> Bool {
+        switch legacy.content {
+        case .log(_, _, let queue): return queue
+        case .velocityOutbox: return true
+        case .brief: return false
+        }
+    }
+
+    /// A queue or an outbox: something written that hasn't landed.
+    private func isRecoverable(_ legacy: LegacyStorageKeys.Legacy) -> Bool {
+        switch legacy.content {
+        case .log(_, _, let queue): return queue && !(legacyQueue(legacy.key).isEmpty)
+        case .velocityOutbox: return !(SafeDefaults.load(VelocityOutbox.self, forKey: legacy.key, in: defaults)?.isEmpty ?? true)
+        case .brief: return false
+        }
+    }
+
+    private func legacyQueue(_ key: String) -> [PendingWrite] {
+        SafeDefaults.load([PendingWrite].self, forKey: key, in: defaults) ?? []
+    }
+
+    /// What's left from before this build that doesn't say where it belongs,
+    /// for Settings to offer: assign to the repo set now, or discard.
+    struct LegacySummary: Equatable {
+        var queuedWrites: Int
+        var velocityLines: Int
+        /// GitHub entries among it, which need a repo to go to.
+        var needsRepo: Bool
+        /// Branch and path of each queue, as it was kept: `main:training.md`.
+        var places: [String]
+    }
+
+    var legacySummary: LegacySummary? {
+        let left = LegacyStorageKeys.unassigned(existing: Array(defaults.dictionaryRepresentation().keys))
+        guard left.contains(where: isRecoverable) else { return nil }
+        var summary = LegacySummary(queuedWrites: 0, velocityLines: 0, needsRepo: false, places: [])
+        for legacy in left {
+            switch legacy.content {
+            case .log(let branch, let path, true):
+                let n = legacyQueue(legacy.key).count
+                guard n > 0 else { continue }
+                summary.queuedWrites += n
+                summary.places.append(legacy.backend == .github ? "\(branch):\(path)" : "iCloud \(path)")
+                if legacy.backend == .github { summary.needsRepo = true }
+            case .velocityOutbox:
+                let n = SafeDefaults.load(VelocityOutbox.self, forKey: legacy.key, in: defaults)?.count ?? 0
+                summary.velocityLines += n
+                if n > 0, legacy.backend == .github { summary.needsRepo = true }
+            default: continue
+            }
+        }
+        return summary
+    }
+
+    /// Give the old entries the repo set in Settings now (and, for brief
+    /// caches and velocity lines, the paths set now): queued writes join the
+    /// front of that file's queue, older as they are, and act only where the
+    /// log hasn't changed under them since; velocity lines join its
+    /// outbox; caches fill only where none is kept. Then they sync like any
+    /// other. False, with nothing moved, when GitHub entries have no repo to go to.
+    @discardableResult
+    func assignLegacy() -> Bool {
+        let left = LegacyStorageKeys.unassigned(existing: Array(defaults.dictionaryRepresentation().keys))
+        let briefPaths = Dictionary(uniqueKeysWithValues: BriefFile.allCases.map { ($0.rawValue, path(for: $0)) })
+        func target(_ legacy: LegacyStorageKeys.Legacy) -> String? {
+            LegacyStorageKeys.newKey(for: legacy, owner: owner, repo: repo, branch: branch,
+                                     briefPaths: briefPaths, velocityPath: velocityPath)
+        }
+        guard !left.contains(where: { isRecoverable($0) && target($0) == nil }) else { return false }
+        for legacy in left {
+            guard let to = target(legacy) else {
+                // Nowhere to go: a cache can go, a queue stays for a later try.
+                if !Self.holdsWrites(legacy) { defaults.removeObject(forKey: legacy.key) }
+                continue
+            }
+            switch legacy.content {
+            case .log(_, _, true):
+                // A queue that doesn't read is kept as it is, not merged as empty.
+                guard let old = SafeDefaults.load([PendingWrite].self, forKey: legacy.key, in: defaults) else { continue }
+                let current = SafeDefaults.load([PendingWrite].self, forKey: to, in: defaults) ?? []
+                let ids = Set(current.map(\.id))
+                // Newer changes may have landed since these were queued: they
+                // replay only where the log is still as they found it.
+                let assigned = old.filter { !ids.contains($0.id) }.map { w -> PendingWrite in
+                    var w = w; w.cautious = true; return w
+                }
+                guard SafeDefaults.store(assigned + current, forKey: to, in: defaults) else { continue }
+            case .velocityOutbox:
+                var box = SafeDefaults.load(VelocityOutbox.self, forKey: to, in: defaults) ?? VelocityOutbox()
+                guard let old = SafeDefaults.load(VelocityOutbox.self, forKey: legacy.key, in: defaults) else { continue }
+                box.add(old.entries.map(\.set))
+                guard SafeDefaults.store(box, forKey: to, in: defaults) else { continue }
+            case .log(_, _, false), .brief:
+                if defaults.object(forKey: to) == nil, let value = defaults.object(forKey: legacy.key) {
+                    defaults.set(value, forKey: to)
+                }
+            }
+            defaults.removeObject(forKey: legacy.key)
+        }
+        objectWillChange.send()
+        reloadFromCache()
+        Task { await load(); flushVelocityOutbox() }
+        return true
+    }
+
+    /// Throw the old entries away: queued writes and velocity lines that
+    /// never landed are gone with them.
+    func discardLegacy() {
+        for legacy in LegacyStorageKeys.unassigned(existing: Array(defaults.dictionaryRepresentation().keys)) {
+            defaults.removeObject(forKey: legacy.key)
+        }
+        objectWillChange.send()
+    }
+
+    /// Changes or velocity lines queued for a file Settings no longer points
+    /// at — a branch, path, repo or backend changed while they waited. They
+    /// sync by themselves if Settings points back; otherwise they wait here
+    /// for the lifter to send them to the current file or let them go.
+    struct Stranded: Identifiable, Equatable {
+        var id: String { key }
+        let key: String
+        let destination: FileDestination
+        let kind: FileDestination.Kind
+        let count: Int
+    }
+
+    var stranded: [Stranded] {
+        let current = [logDestination.key(.pending), velocityDestination.key(.outbox)]
+        return defaults.dictionaryRepresentation().keys.sorted().compactMap { key -> Stranded? in
+            guard !current.contains(key), let (dest, kind) = FileDestination.parse(key: key) else { return nil }
+            let count: Int
+            switch kind {
+            case .pending: count = SafeDefaults.load([PendingWrite].self, forKey: key, in: defaults)?.count ?? 0
+            case .outbox: count = SafeDefaults.load(VelocityOutbox.self, forKey: key, in: defaults)?.count ?? 0
+            case .log, .brief: return nil
+            }
+            return count > 0 ? Stranded(key: key, destination: dest, kind: kind, count: count) : nil
+        }
+    }
+
+    /// Hand stranded entries to the file Settings points at now. Changes
+    /// join the front of its queue and, like assigned legacy writes, act only
+    /// where the log hasn't changed under them; velocity lines join its outbox.
+    func sendStranded(_ item: Stranded) {
+        switch item.kind {
+        case .pending:
+            guard let old = SafeDefaults.load([PendingWrite].self, forKey: item.key, in: defaults) else { return }
+            let dest = logDestination
+            let current = loadPending(for: dest)
+            let ids = Set(current.map(\.id))
+            let moved = old.filter { !ids.contains($0.id) }.map { w -> PendingWrite in var w = w; w.cautious = true; return w }
+            guard SafeDefaults.store(moved + current, forKey: dest.key(.pending), in: defaults) else { return }
+        case .outbox:
+            guard let old = SafeDefaults.load(VelocityOutbox.self, forKey: item.key, in: defaults) else { return }
+            let dest = velocityDestination
+            var box = velocityOutbox(for: dest)
+            box.add(old.entries.map(\.set))
+            guard SafeDefaults.store(box, forKey: dest.key(.outbox), in: defaults) else { return }
+        case .log, .brief:
+            return
+        }
+        defaults.removeObject(forKey: item.key)
+        objectWillChange.send()
+        reloadFromCache()
+        Task { await load(); flushVelocityOutbox() }
+    }
+
+    func discardStranded(_ item: Stranded) {
+        defaults.removeObject(forKey: item.key)
+        objectWillChange.send()
+    }
+
     private let draftKey = "session_draft"
     private let velocityRequestKey = "velocity_request"
     private let receivedVelocityKey = "velocity_received"
@@ -359,6 +582,7 @@ final class Store: ObservableObject {
     @Published private(set) var plans: [PlanRecord] = []
 
     init() {
+        migrateLegacyStorageKeys()
         draft = loadDraft()
         // A handoff the Log tab hadn't taken yet when the app was killed.
         velocityRequest = defaults.data(forKey: velocityRequestKey)
@@ -375,15 +599,51 @@ final class Store: ObservableObject {
     /// them. On launch, and on a storage switch: the queue is per backend,
     /// and the one in memory must not be replayed into the other.
     private func reloadFromCache() {
-        loadedLocation = "\(keyPrefix)\(location)"
-        pending = loadPending()
-        brief = CoachContext.Brief(coaching: defaults.string(forKey: coachingCacheKey) ?? "",
-                                   goals: defaults.string(forKey: goalsCacheKey) ?? "",
-                                   research: defaults.string(forKey: researchCacheKey) ?? "",
-                                   program: defaults.string(forKey: programCacheKey) ?? "",
-                                   velocity: defaults.string(forKey: velocityCacheKey) ?? "")
+        let dest = logDestination
+        loadedDestination = dest
+        pending = loadPending(for: dest)
+        brief = CoachContext.Brief(coaching: cachedBrief(.coaching),
+                                   goals: cachedBrief(.goals),
+                                   research: cachedBrief(.research),
+                                   program: cachedBrief(.program),
+                                   velocity: cachedBrief(.velocity))
         // Show cached content + any queued writes immediately, before the network load.
-        sessions = WorkoutParser.applying(pending, to: cachedSessions())
+        sessions = WorkoutParser.applying(pending, to: cachedSessions(for: dest))
+    }
+
+    /// A brief file's cached text at its current destination; empty when the
+    /// path is shared with the log or another file, which it is not read as.
+    private func cachedBrief(_ file: BriefFile) -> String {
+        guard collision(for: file) == nil else { return "" }
+        return defaults.string(forKey: destination(for: file).key(.brief)) ?? ""
+    }
+
+    // MARK: - Path collisions
+
+    /// What else uses `file`'s path — "the log" or another brief file's
+    /// title — or nil. Such a file is neither read nor written: saved, it
+    /// would replace the log or the other file whole.
+    func collision(for file: BriefFile) -> String? {
+        pathCollisions()[file.rawValue]
+    }
+
+    /// The same, for the file at `dest` — where a write in flight took it to
+    /// be — against where everything else is now.
+    private func collision(for file: BriefFile, at dest: FileDestination) -> String? {
+        pathCollisions(file: file, at: dest)[file.rawValue]
+    }
+
+    /// The log's path is also a brief file's: named here for Settings.
+    var logPathCollision: String? { pathCollisions()["log"] }
+
+    private func pathCollisions(file moved: BriefFile? = nil, at dest: FileDestination? = nil) -> [String: String] {
+        var named: [(name: String, destination: FileDestination)] = [("log", logDestination)]
+        for file in BriefFile.allCases {
+            named.append((file.rawValue, file == moved ? (dest ?? destination(for: file)) : destination(for: file)))
+        }
+        return FilePaths.collisions(named).mapValues { other in
+            other == "log" ? "the log (\(path))" : (BriefFile(rawValue: other)?.title ?? other)
+        }
     }
 
     func saveToken() {
@@ -402,14 +662,13 @@ final class Store: ObservableObject {
 
     /// The backend for one file, wherever the log lives. The brief files sit
     /// beside the log, so they take the same backend with their own path.
-    func backend(for filePath: String) -> any LogBackend {
-        switch storage {
-        case .github: return GitHubService(owner: owner, repo: repo, path: filePath, branch: branch, token: token)
-        case .icloud: return ICloudBackend(path: filePath)
+    func backend(for dest: FileDestination) -> any LogBackend {
+        switch dest.backend {
+        case .github: return GitHubService(owner: dest.owner, repo: dest.repo, path: dest.path, branch: dest.branch, token: token)
+        case .icloud: return ICloudBackend(path: dest.path)
+        case .drive: return GoogleDriveBackend(account: dest.owner, path: dest.path)
         }
     }
-
-    private var service: any LogBackend { backend(for: path) }
 
     /// Overwrite one of the brief files — hand-edited, or written by the coach in
     /// an interview.
@@ -418,10 +677,46 @@ final class Store: ObservableObject {
     /// log or the other brief file, and git history means a bad write is a revert
     /// away. Unlike a workout it isn't queued when offline — you're sitting there
     /// looking at it, so a plain failure you can retry beats a silent queue.
+    ///
+    /// With a `base` — what an editor showed when it opened — the save is
+    /// refused as `.conflict` when the file no longer holds that text, or no
+    /// longer lives where it did: someone else wrote it meanwhile, and
+    /// replacing it would lose their edit without a word. The fresh text is
+    /// then in `text(for:)`, and a new `snapshot(for:)` taken from it lets the
+    /// lifter save over it knowingly.
     @discardableResult
-    func save(_ text: String, to file: BriefFile) async -> CommitResult {
+    func save(_ text: String, to file: BriefFile, base: BriefSnapshot? = nil) async -> CommitResult {
+        let dest = destination(for: file)   // taken before any await
         await waitForVelocityFlush()
-        return await write(file, merging: false) { _ in text }
+        return await write(file, to: dest, merging: false, base: base) { _ in text }
+    }
+
+    /// What a brief editor started from: the file's place and its text then.
+    struct BriefSnapshot: Equatable {
+        var destination: FileDestination
+        var text: String
+    }
+
+    func snapshot(for file: BriefFile) -> BriefSnapshot {
+        BriefSnapshot(destination: destination(for: file), text: text(for: file))
+    }
+
+    /// The base for "save mine over it": the file as it is now, but only
+    /// while it is still the file the draft was made from. Nil once its path,
+    /// branch, repo or backend changed: a draft of one file is never written
+    /// over another the lifter hasn't seen.
+    func overwriteBase(for file: BriefFile, editing old: BriefSnapshot?) -> BriefSnapshot? {
+        let now = snapshot(for: file)
+        guard let old, old.destination == now.destination else { return nil }
+        return now
+    }
+
+    /// Same text but for trailing whitespace, which a save normalises.
+    private static func sameBrief(_ a: String, _ b: String) -> Bool {
+        let trim = { (s: String) in
+            String(s.reversed().drop(while: { $0.isWhitespace }).reversed())
+        }
+        return trim(a) == trim(b)
     }
 
     /// Change one brief file by merging into what it holds *now*: fetch it,
@@ -432,30 +727,53 @@ final class Store: ObservableObject {
     /// read the write doesn't happen: a failure beats writing over it blind.
     @discardableResult
     func update(_ file: BriefFile, _ change: (String) -> String) async -> CommitResult {
+        let dest = destination(for: file)   // taken before any await
         await waitForVelocityFlush()
-        return await write(file, merging: true, change)
+        return await write(file, to: dest, merging: true, change)
     }
 
-    /// The one write path for brief files. `merging` retries on a version
-    /// conflict, re-reading first — safe only because `make` is applied to
-    /// the fresh content; a plain replace is refused instead.
-    private func write(_ file: BriefFile, merging: Bool, _ make: (String) -> String) async -> CommitResult {
+    /// The one write path for brief files, to the destination the caller took
+    /// before its first await. `merging` retries on a version conflict,
+    /// re-reading first — safe only because `make` is applied to the fresh
+    /// content; a plain replace is refused instead.
+    private func write(_ file: BriefFile, to dest: FileDestination, merging: Bool, base: BriefSnapshot? = nil,
+                       _ make: (String) -> String) async -> CommitResult {
         guard !isBusy else { briefStatus = "Still syncing — try again in a moment."; return .failed }
-        let path = self.path(for: file).trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = dest.path
         guard !path.isEmpty else {
             briefStatus = "No \(file.rawValue) file set — add a path in Settings."
             return .failed
+        }
+        guard dest.isValid else {
+            briefStatus = "Not saved: \(self.path(for: file)) leads outside the log's folder. Give it a path inside it in Settings."
+            return .failed
+        }
+        if let other = collision(for: file, at: dest) {
+            briefStatus = "Not saved: \(path) is also \(other). Give each file its own path in Settings."
+            return .failed
+        }
+        if let base, base.destination != dest {
+            briefStatus = "Not saved: \(file.rawValue) now points at \(path), not \(base.destination.path) where you started editing. Reopen it to edit that file."
+            return .conflict
         }
 
         isBusy = true; briefStatus = "Saving \(path)…"
         defer { isBusy = false }
 
-        let remote = backend(for: path)
+        let remote = backend(for: dest)
         do {
             var content = ""
             for attempt in 1...(merging ? 3 : 1) {
                 // Fetch first for the version: nil creates the file, a stale one is refused.
                 let existing = try await remote.fetch()
+                if let base, !Self.sameBrief(existing?.content ?? "", base.text) {
+                    // Changed since the editor opened: take in what's there and ask.
+                    let fresh = existing?.content ?? ""
+                    defaults.set(fresh, forKey: dest.key(.brief))
+                    if dest == destination(for: file) { setBrief(file, fresh) }
+                    briefStatus = "\(path) changed since you started editing — on another device, or by the coach. Nothing was saved."
+                    return .conflict
+                }
                 let text = make(existing?.content ?? "")
                 content = text.hasSuffix("\n") ? text : text + "\n"
                 if merging, let existing, existing.content == content { break }   // nothing to add
@@ -466,16 +784,16 @@ final class Store: ObservableObject {
                     try? await Task.sleep(nanoseconds: 700_000_000)
                 }
             }
-            switch file {
-            case .coaching: brief.coaching = content
-            case .goals: brief.goals = content
-            case .research: brief.research = content
-            case .program: brief.program = content
-            case .velocity: brief.velocity = content
-            }
-            defaults.set(content, forKey: cacheKey(for: file))
+            defaults.set(content, forKey: dest.key(.brief))
+            // Settings may point the file elsewhere by now: the brief in
+            // memory is the current file's, and this one no longer is.
+            if dest == destination(for: file) { setBrief(file, content) }
             briefStatus = "Saved \(path) ✓"
             return .pushed
+        } catch let error where base != nil && Self.isConflict(error) {
+            // Written elsewhere between this read and this write.
+            briefStatus = "\(path) changed while saving — on another device, or by the coach. Nothing was saved."
+            return .conflict
         } catch is URLError {
             briefStatus = "Offline — couldn't save \(path). Try again when you have signal."
             return .failed
@@ -485,12 +803,16 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Someone else wrote the file between the read and the write: a GitHub
-    /// 409 (or 422, a create over a file the read didn't see yet), or a
-    /// newer file in iCloud.
-    private static func isConflict(_ error: Error) -> Bool {
-        if case GitHubService.GitHubError.badResponse(let code, _) = error { return code == 409 || code == 422 }
-        return (error as? ICloudBackend.ICloudError) == .stale
+    /// Written by someone else between the read and the write: a GitHub 409,
+    /// or a 422 about the file's sha (a create over a file the read didn't
+    /// see yet), or a newer file in iCloud. A 422 about anything else (a path
+    /// GitHub won't take, a protected branch) won't clear on a retry and
+    /// keeps its own message.
+    static func isConflict(_ error: Error) -> Bool {
+        if case GitHubService.GitHubError.badResponse(let code, let body) = error {
+            return code == 409 || (code == 422 && body.lowercased().contains("sha"))
+        }
+        return (error as? ICloudBackend.ICloudError) == .stale || (error as? GoogleDrive.DriveError) == .stale
     }
 
     /// Keep a note from the coach: coaching.md with the note appended under the
@@ -523,13 +845,13 @@ final class Store: ObservableObject {
         }
     }
 
-    private func cacheKey(for file: BriefFile) -> String {
+    private func setBrief(_ file: BriefFile, _ content: String) {
         switch file {
-        case .coaching: return coachingCacheKey
-        case .goals: return goalsCacheKey
-        case .research: return researchCacheKey
-        case .program: return programCacheKey
-        case .velocity: return velocityCacheKey
+        case .coaching: brief.coaching = content
+        case .goals: brief.goals = content
+        case .research: brief.research = content
+        case .program: brief.program = content
+        case .velocity: brief.velocity = content
         }
     }
 
@@ -538,28 +860,28 @@ final class Store: ObservableObject {
     /// cached copy in place — a hiccup fetching your notes must never cost you the
     /// training history.
     private func loadBrief() async {
-        brief = CoachContext.Brief(
-            coaching: await companion(at: coachingPath, cacheKey: coachingCacheKey) ?? brief.coaching,
-            goals: await companion(at: goalsPath, cacheKey: goalsCacheKey) ?? brief.goals,
-            research: await companion(at: researchPath, cacheKey: researchCacheKey) ?? brief.research,
-            program: await companion(at: programPath, cacheKey: programCacheKey) ?? brief.program,
-            velocity: await companion(at: velocityPath, cacheKey: velocityCacheKey) ?? brief.velocity
-        )
+        for file in BriefFile.allCases {
+            // Taken before the fetch: the path may be edited while it's out.
+            let dest = destination(for: file)
+            guard let content = await companion(file, at: dest) else { continue }
+            if dest == destination(for: file) { setBrief(file, content) }
+        }
     }
 
     /// One companion file from the same repo and branch as the log. Returns nil for
     /// "couldn't reach it, keep what you had"; an empty string means "there is no such
-    /// file", which is a real answer and clears any stale cache.
-    private func companion(at path: String, cacheKey: String) async -> String? {
-        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
-        let file = backend(for: path)
+    /// file", which is a real answer and clears any stale cache. A path shared
+    /// with the log or another file is not read as this one.
+    private func companion(_ brief: BriefFile, at dest: FileDestination) async -> String? {
+        guard dest.isValid, collision(for: brief, at: dest) == nil else { return "" }
+        let file = backend(for: dest)
         do {
             // fetch() answers nil for a 404 — the file simply isn't there, which is a
             // real answer and clears any stale cache. `try?` can't express that: it
             // flattens, so a dead connection would read as "no such file" and quietly
             // blank the brief.
             let content = try await file.fetch()?.content ?? ""
-            defaults.set(content, forKey: cacheKey)
+            defaults.set(content, forKey: dest.key(.brief))
             return content
         } catch {
             return nil   // couldn't reach it — keep whatever we had
@@ -586,7 +908,7 @@ final class Store: ObservableObject {
     /// system rations those — and `force` skips both the change check and the
     /// wait, for the moment the app leaves the screen: whatever was rationed
     /// or dropped earlier, the widget gets the final state then.
-    private func publishWidgetSnapshot(force: Bool = false) {
+    private func publishWidgetSnapshot(force: Bool = false, reload: Bool = false) {
         let last = sessions.max(by: { $0.date < $1.date })
         let lines = last?.exercises.map {
             WidgetSnapshot.Line(name: $0.name, sets: $0.sets.map(\.token).joined(separator: " "))
@@ -623,7 +945,7 @@ final class Store: ObservableObject {
             // still pending, or a snapshot the widget hasn't been shown. A
             // reload from the background counts against the system's daily
             // ration; twenty screen locks a session must not spend it.
-            guard widgetReload != nil || snapshot != lastReloaded else { return }
+            guard reload || widgetReload != nil || snapshot != lastReloaded else { return }
             widgetReload?.cancel(); widgetReload = nil
             lastReloaded = snapshot
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
@@ -642,7 +964,13 @@ final class Store: ObservableObject {
     private var lastReloaded: WidgetSnapshot?
 
     /// The app is leaving the screen: make sure the widget has what it shows.
-    func refreshWidget() { publishWidgetSnapshot(force: true) }
+    /// `reload` asks for a redraw whatever was asked before — for a widget
+    /// known to show something stale.
+    func refreshWidget(reload: Bool = false) {
+        // One reload at most: each from the background spends the widget's
+        // daily ration.
+        publishWidgetSnapshot(force: true, reload: reload)
+    }
 
     // MARK: - Load
 
@@ -690,44 +1018,56 @@ final class Store: ObservableObject {
     }
 
     private func performLoad() async {
+        // The file this load is for, kept across its awaits.
+        guard let dest = loadedDestination else { return }
         isBusy = true; status = "Loading…"
         loadFailed = true
         defer { isBusy = false }
         do {
-            if let state = try await service.fetch() {
-                cacheContent(state.content)
+            let state = try await backend(for: dest).fetch()
+            if let state { cacheContent(state.content, for: dest) }
+            else if cachedSessions(for: dest).isEmpty { cacheContent("", for: dest) }
+            // The storage was switched while this was out: what came back is
+            // cached for its own file, and the screen stays on the one it shows.
+            guard loadedDestination == dest else { return }
+            if let state {
                 fileSHA = state.version
                 // Show queued-but-unsynced writes layered on top of the fresh remote.
                 sessions = WorkoutParser.applying(pending, to: WorkoutParser.parse(state.content))
                 status = "Loaded \(sessions.count) sessions.\(pendingSuffix)"
                 let bad = WorkoutParser.unreadableLines(in: state.content)
                 if !bad.isEmpty { status += " \(bad.count) \(bad.count == 1 ? "line" : "lines") couldn't be read; saving is held until they're fixed." }
-            } else if !cachedSessions().isEmpty {
+                if state.heldConflicts > 0 {
+                    let n = state.heldConflicts
+                    status += " iCloud holds \(n) conflicting \(n == 1 ? "copy" : "copies") of \(dest.path) that couldn't be read; \(n == 1 ? "it is" : "they are") kept, not merged. Open the file in the Files app to resolve."
+                }
+            } else if !cachedSessions(for: dest).isEmpty {
                 // The file is gone but this phone remembers it: a wrong path, a
                 // token scoped to another repo, or iCloud still syncing. Show what
                 // we have and say so; nothing is written over it.
                 fileSHA = nil
-                sessions = WorkoutParser.applying(pending, to: cachedSessions())
-                status = "No file at \(path) — showing this phone's copy. Check the path and branch before saving.\(pendingSuffix)"
+                sessions = WorkoutParser.applying(pending, to: cachedSessions(for: dest))
+                status = "No file at \(dest.path) — showing this phone's copy. Check the path and branch before saving.\(pendingSuffix)"
             } else {
-                cacheContent("")
                 fileSHA = nil
                 sessions = WorkoutParser.applying(pending, to: [])
                 status = "No file yet — first save will create it.\(pendingSuffix)"
             }
             loadFailed = false
             await loadBrief()
-            await flushPending()
+            await flushPending(dest)
             flushVelocityOutboxSoon()
         } catch let error where isOffline(error) {
+            guard loadedDestination == dest else { return }
             // Offline: fall back to the cache so the app still shows history.
-            sessions = WorkoutParser.applying(pending, to: cachedSessions())
+            sessions = WorkoutParser.applying(pending, to: cachedSessions(for: dest))
             if (error as? ICloudBackend.ICloudError) == .notReady {
-                status = "iCloud is still downloading \(path) — showing this phone's copy.\(pendingSuffix)"
+                status = "iCloud is still downloading \(dest.path) — showing this phone's copy.\(pendingSuffix)"
             } else {
                 status = "Offline — showing cached data.\(pendingSuffix)"
             }
         } catch {
+            guard loadedDestination == dest else { return }
             status = error.localizedDescription
         }
     }
@@ -777,7 +1117,7 @@ final class Store: ObservableObject {
             if let end = ends.removeValue(forKey: from) { ends[to] = end }
             sessionEnds = ends
             if stravaPosts.removeValue(forKey: from) != nil {
-                defaults.set(try? JSONEncoder().encode(stravaPosts), forKey: stravaPostsKey)
+                SafeDefaults.store(stravaPosts, forKey: stravaPostsKey, in: defaults)
             }
             // The Health workout does go: it's this app's own, so it can be
             // saved again on the new date rather than left on the old one.
@@ -792,51 +1132,79 @@ final class Store: ObservableObject {
 
     /// Add whole sessions the coach wrote from the lifter's history: one write,
     /// one commit, every lift merged onto its own day.
+    ///
+    /// Where a day already has one of the lifts (`importCollisions`), the
+    /// lifter chooses: `replacing` puts the imported line in place of the
+    /// one there; otherwise both are kept, the imported one beside it.
+    ///
+    /// `seen` is what the preview showed. The log is read fresh first; when
+    /// the lifts already on those days are no longer what the lifter chose
+    /// over — logged on another device since this phone last read — nothing
+    /// is written and the preview, which reads the store, shows the new ones.
     @discardableResult
-    func importLog(_ sessions: [Session]) async -> CommitResult {
+    func importLog(_ sessions: [Session], replacing: Bool = false,
+                   seen: [WorkoutParser.ImportCollision]? = nil) async -> CommitResult {
+        if let seen {
+            await load()
+            guard importCollisions(sessions) == seen else {
+                status = "Your log changed since this preview. Check the lifts already on those days, then choose again."
+                return .conflict
+            }
+        }
         let sorted = sessions.sorted { $0.date < $1.date }
         guard let first = sorted.first, let last = sorted.last else { return .failed }
         let span = first.dateString == last.dateString ? first.dateString : "\(first.dateString) to \(last.dateString)"
         let message = "Add \(sorted.count) \(sorted.count == 1 ? "session" : "sessions") (\(span))"
-        return await perform(PendingWrite(operation: .merge(sessions: sorted), date: last.date, message: message))
+        let operation: PendingWrite.Operation = replacing ? .merge(sessions: sorted) : .importAlongside(sessions: sorted)
+        return await perform(PendingWrite(operation: operation, date: last.date, message: message))
+    }
+
+    /// The lines an import of `sessions` would meet: lifts the log already has
+    /// on those days, as this phone has the log now.
+    func importCollisions(_ sessions: [Session]) -> [WorkoutParser.ImportCollision] {
+        WorkoutParser.importCollisions(sessions, with: self.sessions)
     }
 
     /// Push a single change (add/replace, delete or move) via merge-on-remote, or
     /// queue it locally when offline. Shared by `commit`, `delete` and `move`.
+    /// The log it goes to is taken once, before the first await, and kept.
     @discardableResult
     private func perform(_ write: PendingWrite) async -> CommitResult {
         // Bar velocity being written is no reason to refuse a lift: it's brief.
         await waitForVelocityFlush()
         guard !isBusy else { status = "Still syncing — try again in a moment."; return .failed }
         followLocation()
+        guard let dest = loadedDestination else { return .failed }
+        guard dest.isValid else { status = "Not saved: set a file path inside the log's folder in Settings."; return .failed }
         isBusy = true; status = "Saving…"
         defer { isBusy = false }
 
-        let done = storage == .github ? "Pushed ✓" : "Saved ✓"
+        let done = dest.backend == .github ? "Pushed ✓" : "Saved ✓"
         // Writes queued while offline go first, in the order they were made:
         // pushing this one ahead of them would let an older queued copy of the
         // same lift land on top of it. This one joins the back of the queue and
         // the queue drains.
-        if !pending.isEmpty {
-            enqueue(write)
-            let flowing = await flushPending()
-            sessions = WorkoutParser.applying(pending, to: cachedSessions())
-            if pending.isEmpty { status = done; flushVelocityOutboxSoon(); return .pushed }
+        if !loadPending(for: dest).isEmpty {
+            enqueue(write, for: dest)
+            let flowing = await flushPending(dest)
+            showLoaded(dest)
+            let left = loadPending(for: dest).count
+            if left == 0 { status = done; flushVelocityOutboxSoon(); return .pushed }
             // Paused on an error is not offline: the reason stays on screen.
-            if flowing { status = "Offline — saved locally, will sync (\(pending.count) queued)" }
+            if flowing { status = "Offline — saved locally, will sync (\(left) queued)" }
             return .queued
         }
 
         do {
-            let base = try await push(write)
-            cacheContent(WorkoutParser.serialize(base))
-            sessions = WorkoutParser.applying(pending, to: cachedSessions())
+            let base = try await push(write, to: dest)
+            cacheContent(WorkoutParser.serialize(base), for: dest)
+            showLoaded(dest)
             status = done
             flushVelocityOutboxSoon()
             return .pushed
         } catch let error where isOffline(error) {
-            enqueue(write)
-            status = "Offline — saved locally, will sync (\(pending.count) queued)"
+            enqueue(write, for: dest)
+            status = "Offline — saved locally, will sync (\(loadPending(for: dest).count) queued)"
             return .queued
         } catch {
             status = error.localizedDescription
@@ -845,16 +1213,20 @@ final class Store: ObservableObject {
     }
 
     /// Fetch the current remote file, apply one write to it, and push. Retries on
-    /// GitHub 409 conflicts (a briefly-stale SHA after a recent write). Returns the
-    /// updated sessions on success; throws `URLError` when offline so the caller can queue.
-    private func push(_ write: PendingWrite) async throws -> [Session] {
+    /// GitHub 409 conflicts (a briefly-stale SHA after a recent write) and 422s
+    /// (a create over a file another device created meanwhile): each retry
+    /// re-reads and merges onto what is there. Returns the updated sessions on
+    /// success; throws `URLError` when offline so the caller can queue.
+    private func push(_ write: PendingWrite, to dest: FileDestination) async throws -> [Session] {
         let maxAttempts = 4
+        let service = backend(for: dest)
         var lastError: Error?
         for attempt in 1...maxAttempts {
             do {
                 let remote = try await service.fetch()
-                if remote == nil, !cachedSessions().isEmpty {
-                    throw StoreError.missingRemote(path, cachedSessions().count)
+                let cached = cachedSessions(for: dest)
+                if remote == nil, !cached.isEmpty {
+                    throw StoreError.missingRemote(dest.path, cached.count)
                 }
                 if let content = remote?.content {
                     let bad = WorkoutParser.unreadableLines(in: content)
@@ -863,8 +1235,10 @@ final class Store: ObservableObject {
                 var base = remote.map { WorkoutParser.parse($0.content) } ?? []
 
                 // Safety net: refuse to act on a non-trivial file we couldn't parse.
+                // Split on any line break: "\r\n" is one Character in Swift, so
+                // splitting on "\n" would see a Windows-made file as one line.
                 let existingLines = remote?.content
-                    .split(separator: "\n")
+                    .split(whereSeparator: \.isNewline)
                     .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                     .count ?? 0
                 if existingLines > 1 && base.isEmpty { throw StoreError.unsafeMerge }
@@ -873,10 +1247,11 @@ final class Store: ObservableObject {
 
                 // The file's own line endings: a Windows-made file stays one.
                 let content = WorkoutParser.serialize(base, lineEnding: WorkoutParser.lineEnding(of: remote?.content ?? ""))
-                fileSHA = try await service.put(content: content, version: remote?.version, message: write.message)
+                let version = try await service.put(content: content, version: remote?.version, message: write.message)
+                if loadedDestination == dest { fileSHA = version }
                 return base
             } catch let error as GitHubService.GitHubError {
-                if case .badResponse(409, _) = error, attempt < maxAttempts {
+                if Self.isConflict(error), attempt < maxAttempts {
                     status = "Syncing… (retry \(attempt))"
                     try? await Task.sleep(nanoseconds: 700_000_000)  // 0.7s back-off
                     lastError = error
@@ -889,24 +1264,34 @@ final class Store: ObservableObject {
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 lastError = ICloudBackend.ICloudError.stale
                 continue
+            } catch GoogleDrive.DriveError.stale where attempt < maxAttempts {
+                // Changed since the read, or made by another device meanwhile.
+                status = "Syncing… (retry \(attempt))"
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                lastError = GoogleDrive.DriveError.stale
+                continue
             }
         }
         throw lastError ?? StoreError.unsafeMerge
     }
 
-    /// Replay queued writes against the current remote, oldest first. Stops (keeping
-    /// the rest queued) as soon as one can't be delivered — offline again, or a
-    /// permanent error the user needs to fix (e.g. a bad token). False when it
-    /// stopped on such an error, with the reason in `status`.
+    /// Replay the writes queued for `dest` against its current remote, oldest
+    /// first. Stops (keeping the rest queued) as soon as one can't be
+    /// delivered — offline again, or a permanent error the user needs to fix
+    /// (e.g. a bad token). False when it stopped on such an error, with the
+    /// reason in `status`. The queue is read from where it's kept, not from
+    /// memory, so it is that file's queue whatever the screen shows meanwhile.
     @discardableResult
-    func flushPending() async -> Bool {
-        while let write = pending.first {
+    private func flushPending(_ dest: FileDestination) async -> Bool {
+        while let write = loadPending(for: dest).first {
             do {
-                let base = try await push(write)
-                cacheContent(WorkoutParser.serialize(base))
+                let base = try await push(write, to: dest)
+                cacheContent(WorkoutParser.serialize(base), for: dest)
                 // By id: the queue may have changed during the push.
-                pending.removeAll { $0.id == write.id }
-                savePending()
+                var queue = loadPending(for: dest)
+                queue.removeAll { $0.id == write.id }
+                savePending(queue, for: dest)
+                showLoaded(dest)
             } catch let error where isOffline(error) {
                 return true   // still offline — leave the queue intact
             } catch {
@@ -917,11 +1302,20 @@ final class Store: ObservableObject {
         return true
     }
 
-    private func enqueue(_ write: PendingWrite) {
-        pending.append(write)
-        savePending()
+    private func enqueue(_ write: PendingWrite, for dest: FileDestination) {
+        var queue = loadPending(for: dest)
+        queue.append(write)
+        savePending(queue, for: dest)
         // Optimistically reflect the write in the UI right away.
-        sessions = WorkoutParser.applying(pending, to: cachedSessions())
+        showLoaded(dest)
+    }
+
+    /// The queue and sessions in memory, from what's kept for `dest` — when
+    /// `dest` is still the file on screen.
+    private func showLoaded(_ dest: FileDestination) {
+        guard loadedDestination == dest else { return }
+        pending = loadPending(for: dest)
+        sessions = WorkoutParser.applying(pending, to: cachedSessions(for: dest))
     }
 
     // MARK: - History suggestions
@@ -934,15 +1328,17 @@ final class Store: ObservableObject {
 
     private var pendingSuffix: String { pending.isEmpty ? "" : " · \(pending.count) queued offline" }
 
-    /// The path or branch was changed in Settings since the queue was read:
-    /// take up the new file's own cache and queue first.
+    /// The repo, branch or path was changed in Settings since the queue was
+    /// read: take up the new file's own cache and queue first.
     private func followLocation() {
-        if loadedLocation != "\(keyPrefix)\(location)" { reloadFromCache() }
+        if loadedDestination != logDestination { reloadFromCache() }
     }
 
-    private func cacheContent(_ content: String) { defaults.set(content, forKey: cacheKey) }
-    private func cachedSessions() -> [Session] {
-        WorkoutParser.parse(defaults.string(forKey: cacheKey) ?? "")
+    private func cacheContent(_ content: String, for dest: FileDestination) {
+        defaults.set(content, forKey: dest.key(.log))
+    }
+    private func cachedSessions(for dest: FileDestination) -> [Session] {
+        WorkoutParser.parse(defaults.string(forKey: dest.key(.log)) ?? "")
     }
 
     // MARK: - Session clock and Strava
@@ -951,7 +1347,7 @@ final class Store: ObservableObject {
     /// posted session has a length. Kept for a week.
     private var sessionStarts: [String: Date] {
         get { (defaults.data(forKey: sessionStartsKey)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:] }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: sessionStartsKey) }
+        set { SafeDefaults.store(newValue, forKey: sessionStartsKey, in: defaults) }
     }
 
     /// A set landed under `date`: start that day's clock if it isn't running.
@@ -997,7 +1393,7 @@ final class Store: ObservableObject {
     /// Health are given instead of "now". Pruned with the starts.
     private var sessionEnds: [String: Date] {
         get { (defaults.data(forKey: sessionEndsKey)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:] }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: sessionEndsKey) }
+        set { SafeDefaults.store(newValue, forKey: sessionEndsKey, in: defaults) }
     }
 
     func sessionEnd(on date: Date) -> Date? {
@@ -1036,13 +1432,13 @@ final class Store: ObservableObject {
 
     func setStravaActivity(_ id: Int, on date: Date) {
         stravaPosts[Session.dateFormatter.string(from: date)] = id
-        defaults.set(try? JSONEncoder().encode(stravaPosts), forKey: stravaPostsKey)
+        SafeDefaults.store(stravaPosts, forKey: stravaPostsKey, in: defaults)
     }
 
     /// The activity is gone from Strava: the day counts as unposted again.
     func clearStravaActivity(on date: Date) {
         stravaPosts.removeValue(forKey: Session.dateFormatter.string(from: date))
-        defaults.set(try? JSONEncoder().encode(stravaPosts), forKey: stravaPostsKey)
+        SafeDefaults.store(stravaPosts, forKey: stravaPostsKey, in: defaults)
     }
 
     /// Apple Health workout ids for days saved there, keyed by the log's
@@ -1055,12 +1451,12 @@ final class Store: ObservableObject {
 
     func setHealthWorkout(_ id: String, on date: Date) {
         healthWorkouts[Session.dateFormatter.string(from: date)] = id
-        defaults.set(try? JSONEncoder().encode(healthWorkouts), forKey: healthWorkoutsKey)
+        SafeDefaults.store(healthWorkouts, forKey: healthWorkoutsKey, in: defaults)
     }
 
     func clearHealthWorkout(on date: Date) {
         healthWorkouts.removeValue(forKey: Session.dateFormatter.string(from: date))
-        defaults.set(try? JSONEncoder().encode(healthWorkouts), forKey: healthWorkoutsKey)
+        SafeDefaults.store(healthWorkouts, forKey: healthWorkoutsKey, in: defaults)
     }
 
     /// The log no longer has a day at `date`: its Health workout goes too.
@@ -1084,7 +1480,7 @@ final class Store: ObservableObject {
 
     private func savePlans() {
         plans.prune(before: Date().addingTimeInterval(-30 * 86_400))
-        defaults.set(try? JSONEncoder().encode(plans), forKey: plansKey)
+        SafeDefaults.store(plans, forKey: plansKey, in: defaults)
     }
     private func loadPlans() -> [PlanRecord] {
         guard let data = defaults.data(forKey: plansKey),
@@ -1095,7 +1491,19 @@ final class Store: ObservableObject {
     /// The lock-screen button: land the next planned set, or the last one
     /// again, and restart the rest — straight into the persisted draft, since
     /// the Log screen may not exist when the system wakes us for this.
-    func sameAgain(fromWidget: Bool = false) async {
+    ///
+    /// From the widget, `shown` is what its button showed. The set lands only
+    /// when the draft would land exactly that today; otherwise the widget was
+    /// drawn from an older state, so nothing changes and the widget is
+    /// redrawn from the draft as it is.
+    func sameAgain(fromWidget: Bool = false, shown: SameAgainIntent.Shown? = nil) async {
+        if fromWidget {
+            guard let shown, let d = draft,
+                  d.matchesWidgetTap(lift: shown.lift, day: shown.day, set: shown.set) else {
+                refreshWidget(reload: true)
+                return
+            }
+        }
         guard var d = draft, let set = d.sameAgainSet else { return }
         // A READY card left on the lock screen for hours is not a rest any
         // more (the Log screen drops one older than half an hour too): a tap
@@ -1136,11 +1544,8 @@ final class Store: ObservableObject {
 
     func saveDraft(_ new: SessionDraft?) {
         draft = new
-        if let new {
-            defaults.set(try? JSONEncoder().encode(new), forKey: draftKey)
-        } else {
-            defaults.removeObject(forKey: draftKey)
-        }
+        // A draft that won't encode keeps the last one that did on disk.
+        SafeDefaults.store(new, forKey: draftKey, in: defaults)
         publishWidgetSnapshot()   // the plan on the widget follows the draft
     }
     private func loadDraft() -> SessionDraft? {
@@ -1148,11 +1553,11 @@ final class Store: ObservableObject {
         return try? JSONDecoder().decode(SessionDraft.self, from: data)
     }
 
-    private func savePending() {
-        defaults.set(try? JSONEncoder().encode(pending), forKey: pendingKey)
+    private func savePending(_ queue: [PendingWrite], for dest: FileDestination) {
+        SafeDefaults.store(queue, forKey: dest.key(.pending), in: defaults)
     }
-    private func loadPending() -> [PendingWrite] {
-        guard let data = defaults.data(forKey: pendingKey),
+    private func loadPending(for dest: FileDestination) -> [PendingWrite] {
+        guard let data = defaults.data(forKey: dest.key(.pending)),
               let decoded = try? JSONDecoder().decode([PendingWrite].self, from: data) else { return [] }
         return decoded
     }

@@ -13,6 +13,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>GoogleClientID</key>
+	<string></string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>barvelo</string>

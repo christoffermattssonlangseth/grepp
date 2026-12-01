@@ -564,7 +564,11 @@ struct LogView: View {
 
     /// Where the log lives, in the words the Files app or GitHub uses.
     private var logHome: String {
-        store.storage == .icloud ? "Files ▸ Grepp ▸ training.md" : "\(store.owner)/\(store.repo) ▸ \(store.path)"
+        switch store.storage {
+        case .icloud: return "Files ▸ Grepp ▸ training.md"
+        case .github: return "\(store.owner)/\(store.repo) ▸ \(store.path)"
+        case .drive: return "Google Drive ▸ Grepp ▸ \(store.path)"
+        }
     }
 
     /// The first thing a new lifter sees. An empty file looks like a broken one
@@ -628,7 +632,11 @@ struct LogView: View {
         let statusColor: Color = !store.pending.isEmpty
             ? Theme.warning
             : (sessionLive ? Theme.accent : Theme.progressing)
-        let source = store.storage == .icloud ? "iCloud Drive" : (store.repo.isEmpty ? "GitHub" : store.repo)
+        let source = switch store.storage {
+        case .icloud: "iCloud Drive"
+        case .github: store.repo.isEmpty ? "GitHub" : store.repo
+        case .drive: "Google Drive"
+        }
         let detail: String = {
             if store.isBusy { return "\(source) · syncing…" }
             if !store.pending.isEmpty { return "\(source) · \(store.pending.count) pending" }

@@ -21,6 +21,10 @@ protocol LogBackend {
 struct LogFile {
     var content: String
     var version: String
+    /// iCloud only: conflicting copies of the file that couldn't be read, so
+    /// aren't in `content`. They are kept — never resolved or removed by a
+    /// write — and the screen says so.
+    var heldConflicts = 0
 }
 
 extension GitHubService: LogBackend {

@@ -9,7 +9,7 @@ struct LiftLogApp: App {
 
     init() {
         // The lock-screen button lands in the store, whether or not a screen is up.
-        SameAgainIntent.handler = { fromWidget in await Store.shared.sameAgain(fromWidget: fromWidget) }
+        SameAgainIntent.handler = { fromWidget, shown in await Store.shared.sameAgain(fromWidget: fromWidget, shown: shown) }
         OpenLogIntent.handler = { Store.shared.selectedTab = 0 }
         StartSessionIntent.handler = { Store.shared.startSession() }
         // Set before launch finishes, so a tap that launched the app is delivered.

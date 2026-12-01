@@ -1,6 +1,6 @@
 # Grepp privacy policy
 
-*Last updated 11 September 2026.*
+*Last updated 1 December 2026.*
 
 Grepp is a lifting log. Your training log is a text file, `training.md`, that
 you own. The developer of Grepp runs no server and receives nothing from the
@@ -12,7 +12,8 @@ identifiers.
 - Your log, your brief files (`coaching.md`, `goals.md`, `program.md`,
   `research.md`) and the app's settings.
 - Keys and tokens you paste in — a GitHub token, a Claude API key, a Strava
-  client ID and secret and the Strava tokens that follow — in the iOS Keychain.
+  client ID and secret and the Strava tokens that follow, and the Google tokens
+  from signing in to Google Drive — in the iOS Keychain.
 - The exercise in progress, the rest clock and the Coach conversation, so an
   app that is killed resumes where it was.
 
@@ -27,6 +28,14 @@ between your devices under your Apple Account. Apple's terms apply.
 **GitHub.** If you keep the log in a GitHub repository, every save is a commit
 to that repository over TLS, using a token you created. GitHub's terms apply.
 The repository can be private.
+
+**Google Drive.** If you keep the log in Google Drive, you sign in with Google
+and the app reads and writes its files in a Grepp folder in your Drive over
+TLS. It asks only for access to the files it made itself (Google's `drive.file`
+permission), so it can't see anything else in your Drive, and it reads your
+account's email address to show which account is signed in. Google's terms
+apply. Signing out in Settings revokes the app's access; the files stay in
+your Drive.
 
 **Anthropic (the Coach).** When you ask the Coach a question, the app sends
 your question, your log, your brief files and the session in progress to

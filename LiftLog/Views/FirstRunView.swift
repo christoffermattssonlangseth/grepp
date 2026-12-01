@@ -12,6 +12,8 @@ struct FirstRunView: View {
     /// The setup questions follow once the log can be written.
     @AppStorage(Prefs.intakePending) private var intakePending = false
     @State private var checkingICloud = false
+    @ObservedObject private var drive = GoogleDrive.shared
+    @State private var driveError: String?
 
     var body: some View {
         VStack(spacing: 24) {
@@ -43,6 +45,15 @@ struct FirstRunView: View {
                     }
                 }
                 .opacity(icloudReady ? 1 : 0.6)
+                if GoogleDrive.isConfigured {
+                    choice(title: "Google Drive",
+                           detail: driveError ?? (drive.isBusy ? "Signing in…"
+                               : "In a Grepp folder in your Drive. Grepp sees only the files it made."),
+                           icon: "externaldrive.connected.to.line.below") {
+                        Task { await useDrive() }
+                    }
+                    .disabled(drive.isBusy)
+                }
                 choice(title: "A GitHub repo I own",
                        detail: "Every set is a commit. Needs a repo and a fine-grained token, set up next.",
                        icon: "chevron.left.forwardslash.chevron.right") {
@@ -65,6 +76,20 @@ struct FirstRunView: View {
         .background(Theme.backgroundView)
         .interactiveDismissDisabled()
         .task { await checkICloud() }
+    }
+
+    private func useDrive() async {
+        driveError = nil
+        do {
+            if !drive.isSignedIn { try await drive.signIn() }
+            store.storage = .drive
+            intakePending = true
+            dismiss()
+            await store.load()
+        } catch GoogleDrive.DriveError.cancelled {
+        } catch {
+            driveError = error.localizedDescription
+        }
     }
 
     private func checkICloud() async {

@@ -20,6 +20,9 @@ struct ProgrammeView: View {
 
     /// The file as edited so far; nil when not editing.
     @State private var draft: String?
+    /// program.md as it was when editing began: a save over a file changed
+    /// since — on another device, or by the coach — is refused and asked about.
+    @State private var base: Store.BriefSnapshot?
     @State private var liftEdit: LiftEdit?
     @State private var addingDay = false
     @State private var renaming: Programme.Day?
@@ -52,7 +55,7 @@ struct ProgrammeView: View {
                     if editing {
                         Button("Cancel") { draft = nil; saveError = nil }
                     } else if !store.programme.isEmpty {
-                        Button("Edit") { draft = store.brief.program }
+                        Button("Edit") { base = store.snapshot(for: .program); draft = store.brief.program }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -375,10 +378,21 @@ struct ProgrammeView: View {
         guard let draft else { return }
         saving = true
         saveError = nil
-        let result = await store.save(draft, to: .program)
+        let result = await store.save(draft, to: .program, base: base)
         saving = false
         if result == .pushed {
             self.draft = nil
+            base = nil
+        } else if result == .conflict {
+            // The file as it is now is the new base: a second Save is the
+            // lifter choosing their version over it, knowingly.
+            if let now = store.overwriteBase(for: .program, editing: base) {
+                base = now
+                saveError = "\(store.programPath) changed since you started editing — on another device, or by the coach. Save again to replace it with yours, or Cancel to see what's there."
+            } else {
+                // The base stays the old file's, so Save keeps refusing.
+                saveError = "The programme lives at \(store.programPath) now, a different file from the one you were editing. Cancel to see what's there."
+            }
         } else {
             saveError = "Couldn't save program.md. Check the connection and try again; your changes are still here."
         }
@@ -399,13 +413,20 @@ struct ProgrammeView: View {
             // The one programme the app carries itself: reverse pyramid, three
             // days, worked out from the log with no coach in the loop.
             Button("Start with reverse pyramid") {
-                Task { _ = await store.save(ReversePyramid.starter, to: .program) }
+                // Only over the empty file this screen shows: a programme
+                // written elsewhere meanwhile is shown, not replaced.
+                Task {
+                    if await store.save(ReversePyramid.starter, to: .program, base: store.snapshot(for: .program)) == .conflict {
+                        saveError = store.briefStatus
+                    }
+                }
             }
             .buttonStyle(.panel)
             .tint(Theme.accent)
             .disabled(store.isBusy)
             // Or day by day, by hand, here.
             Button("Write it myself") {
+                base = store.snapshot(for: .program)
                 draft = "# Programme\n"
                 addingDay = true
             }

@@ -1,0 +1,11 @@
+<!-- The barbell from site/assets/barbell.svg, scaled into the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:scaleX="0.62" android:scaleY="0.62" android:pivotX="512" android:pivotY="512">
+        <path android:fillColor="#C6613F" android:pathData="M129,485h766a27,27 0,0 1,0 54h-766a27,27 0,0 1,0 -54z"/>
+        <path android:fillColor="#C6613F" android:pathData="M149,420h26a14,14 0,0 1,14 14v156a14,14 0,0 1,-14 14h-26a14,14 0,0 1,-14 -14v-156a14,14 0,0 1,14 -14z"/>
+        <path android:fillColor="#C6613F" android:pathData="M235,334h26a14,14 0,0 1,14 14v328a14,14 0,0 1,-14 14h-26a14,14 0,0 1,-14 -14v-328a14,14 0,0 1,14 -14z"/>
+        <path android:fillColor="#C6613F" android:pathData="M763,334h26a14,14 0,0 1,14 14v328a14,14 0,0 1,-14 14h-26a14,14 0,0 1,-14 -14v-328a14,14 0,0 1,14 -14z"/>
+        <path android:fillColor="#C6613F" android:pathData="M849,420h26a14,14 0,0 1,14 14v156a14,14 0,0 1,-14 14h-26a14,14 0,0 1,-14 -14v-156a14,14 0,0 1,14 -14z"/>
+    </group>
+</vector>

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grepp: a lifting log in a text file you own</title>
+<meta name="description" content="Grepp is an iPhone lifting log that keeps every set as a line of text in a file you own, in iCloud Drive or a GitHub repo, with a coach powered by Claude that reads it and tells you what to lift today.">
+<link rel="canonical" href="https://getgrepp.app/">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Grepp">
+<meta property="og:title" content="Grepp: a lifting log in a text file you own">
+<meta property="og:description" content="Every set a line in training.md, in your iCloud Drive or GitHub. A coach powered by Claude reads it and tells you what to lift today.">
+<meta property="og:url" content="https://getgrepp.app/">
+<meta property="og:image" content="https://getgrepp.app/images/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/roboto-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("grepp-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Grepp","applicationCategory":"HealthApplication","operatingSystem":"iOS","description":"A lifting log that keeps your training in a text file you own, with a coach powered by Claude that reads it.","url":"https://getgrepp.app/","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 5.5h2"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
+<symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 0 1-.6-7.96A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/></symbol>
+<symbol id="i-branch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11.5 7"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="i-plate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M5 15l4-4 3 3 7-7"/></symbol>
+<symbol id="i-cal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
+<symbol id="i-speed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16a8 8 0 1 1 16 0"/><path d="m12 16 4-5"/></symbol>
+<symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M9 7h6"/></symbol>
+</defs></svg>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="assets/barbell.svg" alt="" width="46" height="20">Grepp</a>
+    <nav class="nav" aria-label="Main">
+      <a class="wide" href="#file">The file</a>
+      <a class="wide" href="#coach">Coach</a>
+      <a class="wide" href="#features">Features</a>
+      <a class="wide" href="https://github.com/christoffermattssonlangseth/grepp">GitHub</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch light or dark" title="Switch light or dark"><span aria-hidden="true">◐</span></button>
+      <a class="btn btn-accent btn-small" href="#get">Get Grepp</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Grepp is Swedish for grip</p>
+        <h1>Your training, in a text file <em>you own.</em></h1>
+        <p class="lead">Grepp is a lifting log for iPhone. Every set you log becomes a line in <code>training.md</code>, in your iCloud Drive or a GitHub repo. A coach powered by Claude reads it, and tells you what to lift today.</p>
+        <div class="cta-row">
+          <a class="btn btn-accent" href="#get"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span>Coming to iPhone<small>iOS 26 and later</small></span></a>
+          <a class="btn btn-raised" href="#file"><svg class="i" aria-hidden="true"><use href="#i-doc"/></svg><span>See the file<small>Try the format below</small></span></a>
+        </div>
+        <ul class="hero-meta"><li>No account</li><li>No server</li><li>Open source</li><li>Your own Claude key</li></ul>
+      </div>
+      <div class="hero-art">
+        <div class="phone"><img src="images/screen-log.jpg" width="1320" height="2868" alt="Grepp's Log tab mid-session: today's deadlift done, chin-ups in progress with the next set filled in." fetchpriority="high"></div>
+        <div class="landing" aria-hidden="true"><span class="file">training.md</span><span class="d">2026-11-30</span> <span class="x">deadlift</span> <span class="s">160x5 145x7</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="file">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <p class="eyebrow">The file</p>
+        <h2>The file is the data</h2>
+        <p class="lead">No database, no export, no lock-in. One line per lift per day: the date, the lift, then weight × reps. Readable in any editor, in ten years' time.</p>
+      </div>
+      <div class="file-grid">
+        <div class="editor reveal">
+          <div class="editor-bar"><span class="dots"><i></i><i></i><i></i></span><span>training.md</span><span class="mono">iCloud Drive › Grepp</span></div>
+<pre><span class="d">2026-11-25</span> <span class="x">bench-press</span> <span class="s">92.5x6 82.5x8 75x10</span>
+<span class="d">2026-11-25</span> <span class="x">over-head-press</span> <span class="s">57.5x6 52.5x8 47.5x10</span>
+<span class="d">2026-11-25</span> <span class="x">tricep-pushdown</span> <span class="s">35x12 35x11</span>
+
+<span class="d">2026-11-27</span> <span class="x">squat</span> <span class="s">137.5x6 125x8 112.5x10</span>
+<span class="d">2026-11-27</span> <span class="x">romanian-deadlift</span> <span class="s">100x10 100x9</span>
+
+<span class="d">2026-11-30</span> <span class="x">deadlift</span> <span class="s">160x5 145x7</span>
+<span class="d">2026-11-30</span> <span class="x">chin-ups</span> <span class="s">bw+17.5x5 bw+10x7 bwx9</span></pre>
+        </div>
+        <ul class="points">
+          <li class="reveal"><span class="badge"><svg aria-hidden="true"><use href="#i-cloud"/></svg></span><div><h3>In iCloud Drive</h3><p>In a Grepp folder you can open from the Files app. Synced by Apple; nothing leaves your account.</p></div></li>
+          <li class="reveal"><span class="badge"><svg aria-hidden="true"><use href="#i-branch"/></svg></span><div><h3>Or in a GitHub repo</h3><p>Every finished lift is a commit. Your training history is a git history, and a bad edit is a revert away.</p></div></li>
+          <li class="reveal"><span class="badge"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><h3>Never rewritten blind</h3><p>A line the app can't read holds saving until it's fixed, rather than vanishing. Offline sets wait in a queue and sync when you have signal.</p></div></li>
+        </ul>
+      </div>
+
+      <div class="try" id="try">
+        <div class="reveal">
+          <label for="log" class="eyebrow">Try the format: edit the lines</label>
+          <textarea id="log" spellcheck="false" autocapitalize="off" autocomplete="off">2026-10-02 squat 125x6 112.5x8 100x10
+2026-10-16 squat 127.5x6 115x8 102.5x10
+2026-10-30 squat 130x6 117.5x8 105x10
+2026-11-13 squat 135x6 122.5x8 110x10
+2026-11-27 squat 137.5x6 125x8 112.5x10
+
+2026-10-21 bench-press 92.5x6 82.5x8 75x10
+2026-11-04 bench-press 92.5x6 82.5x8 75x10
+2026-11-25 bench-press 92.5x6 82.5x8 75x10
+
+2026-11-30 chin-ups bw+17.5x5 bw+10x7 bwx9</textarea>
+        </div>
+        <div class="try-out" aria-live="polite">
+          <div data-try-out></div>
+          <p class="try-note">What Trends does in the app, worked out here from your lines: the estimated one-rep max of each day's best set (Epley, trusted to twelve reps), green while a lift moves and amber once it stops. The app adds sets per muscle, balance, targets and the lever to pull on a stall.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section band" id="coach">
+    <div class="wrap coach-grid">
+      <div class="hero-art reveal">
+        <div class="phone"><img src="images/screen-coach.jpg" width="1320" height="2868" alt="The Coach tab: asked what to do today, it answers from the log with loads and reasons, and offers a Log button for each lift." loading="lazy"></div>
+      </div>
+      <div class="reveal">
+        <p class="eyebrow">Coach</p>
+        <h2>Ask what to squat today. It has read your log.</h2>
+        <p class="lead">A chat with Claude that has your whole training history in front of it, plus your goals and the programme you're running. It answers with numbers and the dates it reasoned from, then puts the session on the Log tab in one tap.</p>
+        <ul class="coach-points">
+          <li><b>Prescribes, doesn't lecture.</b> Loads, reps and the rule behind them, from the session as you actually lifted it.</li>
+          <li><b>Writes your programme.</b> Days, lifts and progression rules into <code>program.md</code>, which you can edit like any file.</li>
+          <li><b>Reads the evidence.</b> Hand it a paper or a DOI and it reads it, cites it, and adds the finding to <code>research.md</code>.</li>
+          <li><b>Your key, your cap.</b> You bring a Claude API key; every answer's cost is shown, and a monthly cap stops it at your limit.</li>
+        </ul>
+        <ul class="models" aria-label="Models">
+          <li><b>Sonnet</b> by default</li><li><b>Opus</b> a tap away</li><li><b>On device</b> free and private</li><li><b>Qwen</b> on the phone, via MLX</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <p class="eyebrow">Features</p>
+        <h2>Built for the minute between sets</h2>
+        <p class="lead">No exercise videos, no programme library, no feed. The numbers are the product.</p>
+      </div>
+      <div class="bento">
+        <article class="cell wide reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-plate"/></svg></span>
+          <h3>Plates and warm-ups worked out</h3>
+          <p>Big number pads, and under the weight the plates a side from the plates you own and the bar that lift uses. Before the first set, a warm-up ramp to the top set.</p>
+          <div class="plates" aria-label="160 kg: 25, 25, 15 and 2.5 a side"><span class="bar"></span><i style="height:46px;background:var(--accent)"></i><i style="height:46px;background:var(--accent)"></i><i style="height:38px;background:var(--accent-soft)"></i><i style="height:20px;background:var(--dim)"></i><span>160 kg · 25 25 15 2.5</span></div>
+        </article>
+        <article class="cell wide reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-lock"/></svg></span>
+          <h3>Rest clock on the lock screen</h3>
+          <p>A Live Activity counts your rest with the app asleep, flips to ready at your target, and lands the next set without unlocking the phone.</p>
+          <div class="rest"><div class="rest-card"><span class="clock">2:47</span><span class="what">rest · next<br><b>chin-ups bw+10x7</b></span><span class="go">+ same again</span></div></div>
+        </article>
+        <article class="cell reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-chart"/></svg></span>
+          <h3>Trends that say why</h3>
+          <p>A chart per lift, your weekly sets per muscle against a 10–20 band, and one verdict with the lever to pull.</p>
+          <div class="verdicts"><div><i style="background:var(--progress)"></i>squat +12.5 kg in 8 weeks</div><div><i style="background:var(--stall)"></i>bench flat for 5 weeks: add a set</div></div>
+        </article>
+        <article class="cell reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-cal"/></svg></span>
+          <h3>A programme you can read</h3>
+          <p>Days under headings, one lift per line with its rule. Load a day into the Log tab, worked out from your last session. A reverse pyramid starter is one tap.</p>
+        </article>
+        <article class="cell reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-book"/></svg></span>
+          <h3>Your brief</h3>
+          <p>How you train, what you're working toward, the evidence you trust: Markdown files beside the log that the coach reads every time.</p>
+          <div class="files"><span>coaching.md</span><span>goals.md</span><span>program.md</span><span>research.md</span></div>
+        </article>
+        <article class="cell wide reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-speed"/></svg></span>
+          <h3>Bar velocity, from BarVelo</h3>
+          <p>Measure a set's bar speed with the camera in BarVelo and it lands on the set in Grepp, in <code>velocity.md</code>. Trends fits your reps in reserve from it, and the coach reads it too.</p>
+        </article>
+        <article class="cell wide reveal">
+          <span class="badge"><svg aria-hidden="true"><use href="#i-share"/></svg></span>
+          <h3>Health, Strava and widgets</h3>
+          <p>Save each session to Apple Health as a strength workout, post it to Strava with the lines as the description, and keep the last session and the next set on your home screen.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="screens">
+    <div class="wrap">
+      <div class="section-head center reveal">
+        <p class="eyebrow">Warm and calm</p>
+        <h2>Ivory by day, charcoal by night</h2>
+        <p class="lead">Serif titles, rounded figures and generous cards. True black for OLED, if you'd rather.</p>
+      </div>
+      <div class="screens">
+        <figure class="reveal"><div class="phone"><img src="images/screen-history.jpg" width="1320" height="2868" alt="History: past sessions by day, each lift with its sets." loading="lazy"></div><figcaption><b>History</b>Every session, editable</figcaption></figure>
+        <figure class="reveal"><div class="phone"><img src="images/screen-trends.jpg" width="1320" height="2868" alt="Trends for squat: the top set rising over four months, with a target." loading="lazy"></div><figcaption><b>Trends</b>Where each lift is going</figcaption></figure>
+        <figure class="reveal"><div class="phone"><img src="images/screen-programme.jpg" width="1320" height="2868" alt="The Programme screen: a three-day reverse pyramid with the lifts of each day." loading="lazy"></div><figcaption><b>Programme</b>The plan, day by day</figcaption></figure>
+        <figure class="reveal"><div class="phone"><img src="images/screen-dark.jpg" width="1320" height="2868" alt="The Log tab in dark mode." loading="lazy"></div><figcaption><b>Dark</b>Warm charcoal, or true black</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="privacy">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <p class="eyebrow">Privacy</p>
+        <h2>Nothing comes to us. There is no us to come to.</h2>
+        <p class="lead">No account, no analytics, no tracking, no server. The developer receives nothing from the app.</p>
+      </div>
+      <div class="split">
+        <article class="reveal"><h3>Your file, your account</h3><p>The log lives in your iCloud Drive or your GitHub repo, under your own account. Keys and tokens stay in the iOS Keychain.</p></article>
+        <article class="reveal"><h3>The coach, on your key</h3><p>Ask a question and your log goes to Anthropic's API with your own key, only when you tap send. Or use a model on the phone and nothing leaves it.</p></article>
+        <article class="reveal"><h3>Open source</h3><p>Every line of the app is on GitHub, so none of this has to be taken on trust. <a class="textlink" href="privacy.html">Read the policy</a></p></article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<section class="closing band" id="get">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow">Coming to iPhone</p>
+      <h2>Get a grip on your training.</h2>
+      <p class="lead">Grepp is on its way to the App Store, for iPhone on iOS 26 and later. Until then, the source is on GitHub, and you can build it yourself.</p>
+      <div class="cta-row">
+        <a class="btn btn-accent" href="https://github.com/christoffermattssonlangseth/grepp"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg><span>Grepp on GitHub<small>Star it to hear about the release</small></span></a>
+      </div>
+    </div>
+    <div class="closing-grid">
+      <div><h3>Grepp</h3><a href="#file">The file</a><a href="#coach">Coach</a><a href="#features">Features</a></div>
+      <div><h3>Help</h3><a href="support.html">Support and questions</a><a href="https://github.com/christoffermattssonlangseth/grepp/issues">Report an issue</a></div>
+      <div><h3>Privacy</h3><a href="privacy.html">Privacy policy</a><a href="#privacy">Privacy in short</a></div>
+    </div>
+    <div class="foot"><span>Made in Sweden by Christoffer Mattsson Langseth.</span><span>Claude is a trademark of Anthropic. Grepp is not affiliated with Anthropic or Strava.</span></div>
+  </div>
+</section>
+</body>
+</html>

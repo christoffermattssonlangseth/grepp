@@ -53,6 +53,8 @@ nonisolated enum Prefs {
     static let coachFableOK = "coach_fable_ok"
     static let trendsExercise = "trends_exercise"
     static let trendsMode = "trends_mode"
+    /// Lifts hidden from the pickers until they're logged again.
+    static let liftShelf = "lift_shelf"
 }
 
 /// The app's mark: a barbell, drawn rather than shipped as an image so it takes

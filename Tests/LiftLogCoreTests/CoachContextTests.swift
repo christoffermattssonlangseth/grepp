@@ -914,6 +914,30 @@ final class CoachContextTests: XCTestCase {
                        "squat 97.5x10 97.5x10 97.5x10 97.5x10")
     }
 
+    func testLiftShelfTucksOldLiftsAwayAndHiddenOnesComeBackWhenLogged() {
+        let sessions = [
+            Session(date: day("2026-07-01"), exercises: [lift("upright-row", "30x10")]),
+            Session(date: day("2026-11-20"), exercises: [lift("squat", "100x5"), lift("barbell-row", "60x8")]),
+        ]
+        var shelf = LiftShelf()
+        let last = LiftShelf.lastDone(in: sessions)
+        let names = ["squat", "barbell-row", "upright-row"]
+        XCTAssertEqual(shelf.sort(names, lastDone: last, today: day("2026-11-29")).recent, ["squat", "barbell-row"])
+        XCTAssertEqual(shelf.sort(names, lastDone: last, today: day("2026-11-29")).older, ["upright-row"])
+        shelf.hide("Barbell-Row", today: day("2026-11-29"))
+        XCTAssertEqual(LiftShelf(rawValue: shelf.rawValue), shelf)
+        XCTAssertEqual(shelf.sort(names, lastDone: last, today: day("2026-11-29")).recent, ["squat"])
+        // Logged after it was hidden: back in the list.
+        let again = LiftShelf.lastDone(in: sessions + [Session(date: day("2026-12-02"), exercises: [lift("barbell-row", "60x8")])])
+        XCTAssertEqual(shelf.sort(names, lastDone: again, today: day("2026-12-02")).recent, ["squat", "barbell-row"])
+        // Hidden, then logged the same day: back at once, not tomorrow.
+        var sameDay = LiftShelf()
+        sameDay.hide("upright-row", today: day("2026-11-29"))
+        let today = LiftShelf.lastDone(in: sessions + [Session(date: day("2026-11-29"), exercises: [lift("upright-row", "30x10")])])
+        XCTAssertFalse(sameDay.isHidden("upright-row", lastDone: today["upright-row"]))
+        XCTAssertFalse(LiftShelf.canHide(lastDone: day("2026-11-29"), today: day("2026-11-29")))
+    }
+
     func testTodaysLoadsGoInTheBriefAndThePlanIsHeldToThem() {
         let sessions = [
             Session(date: day("2026-11-08"), exercises: [lift("bench", "70x6 70x6 70x5")]),

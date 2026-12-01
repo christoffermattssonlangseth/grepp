@@ -15,7 +15,12 @@ struct ExercisePickerView: View {
     let onPick: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: Store
+    @AppStorage(Prefs.liftShelf) private var shelf = LiftShelf()
     @State private var query = ""
+    @State private var showOlder = false
+
+    private var lastDone: [String: Date] { LiftShelf.lastDone(in: store.sessions) }
 
     /// What the file will call it: lowercase, spaces and underscores as "-",
     /// so "leg press" finds and becomes `leg-press`.
@@ -56,9 +61,38 @@ struct ExercisePickerView: View {
                     }
                 }
 
-                if !filteredHistory.isEmpty {
-                    Section(library ? "Your lifts" : "In your log") {
-                        ForEach(filteredHistory, id: \.self) { row(library ? $0 : Theme.readableName($0), picks: $0) }
+                if !normalizedQuery.isEmpty {
+                    // A search looks through everything, hidden lifts too:
+                    // it's how one comes back.
+                    if !filteredHistory.isEmpty {
+                        let last = lastDone
+                        Section(library ? "Your lifts" : "In your log") {
+                            ForEach(filteredHistory, id: \.self) { historyRow($0, last: last) }
+                        }
+                    }
+                } else {
+                    let last = lastDone
+                    let split = shelf.sort(history, lastDone: last)
+                    if !split.recent.isEmpty {
+                        Section {
+                            ForEach(split.recent, id: \.self) { historyRow($0, last: last) }
+                        } header: {
+                            Text(library ? "Your lifts" : "In your log")
+                        } footer: {
+                            if split.older.isEmpty { hiddenFooter(last) }
+                        }
+                    }
+                    if !split.older.isEmpty {
+                        Section {
+                            DisclosureGroup(isExpanded: $showOlder) {
+                                ForEach(split.older, id: \.self) { historyRow($0, last: last) }
+                            } label: {
+                                Text("Not done in 8 weeks · \(split.older.count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } footer: {
+                            hiddenFooter(last)
+                        }
                     }
                 }
 
@@ -80,6 +114,37 @@ struct ExercisePickerView: View {
     }
 
     private func row(_ name: String) -> some View { row(name, picks: name) }
+
+    /// A logged lift: swipe to hide it from the list, or, found by search
+    /// while hidden, to bring it back.
+    private func historyRow(_ name: String, last: [String: Date]) -> some View {
+        let hidden = shelf.isHidden(name, lastDone: last[name.lowercased()])
+        return row(library ? name : Theme.readableName(name), picks: name)
+            .opacity(hidden ? 0.5 : 1)
+            .swipeActions(edge: .trailing) {
+                if hidden {
+                    Button("Show") { shelf.hidden[name.lowercased()] = nil }
+                        .tint(Theme.accent)
+                } else if LiftShelf.canHide(lastDone: last[name.lowercased()]) {
+                    Button("Hide", systemImage: "eye.slash") { shelf.hide(name) }
+                        .tint(.gray)
+                }
+            }
+    }
+
+    private func hiddenCount(_ last: [String: Date]) -> Int {
+        history.filter { shelf.isHidden($0, lastDone: last[$0.lowercased()]) }.count
+    }
+
+    @ViewBuilder
+    private func hiddenFooter(_ last: [String: Date]) -> some View {
+        let n = hiddenCount(last)
+        if n > 0 {
+            Text("\(n) hidden. Search to find \(n == 1 ? "it" : "them"); logging a lift again brings it back.")
+        } else {
+            Text("Swipe a lift to hide it. Your log keeps it either way.")
+        }
+    }
 
     private func row(_ label: String, picks name: String) -> some View {
         Button { pick(name) } label: {

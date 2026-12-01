@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Grepp</title>
+<meta name="description" content="Grepp's privacy policy: the developer runs no server and receives nothing from the app.">
+<link rel="canonical" href="https://getgrepp.app/privacy.html">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("grepp-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="assets/barbell.svg" alt="" width="46" height="20">Grepp</a>
+    <nav class="nav" aria-label="Main">
+      <a class="wide" href="./#file">The file</a>
+      <a class="wide" href="./#coach">Coach</a>
+      <a href="support.html">Support</a>
+      <a href="privacy.html">Privacy</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch light or dark" title="Switch light or dark"><span aria-hidden="true">◐</span></button>
+    </nav>
+  </div>
+</header>
+<main id="main" class="page"><div class="wrap prose">
+<p class="eyebrow">Privacy</p>
+<h1>Grepp privacy policy</h1>
+<p class="updated">Last updated 11 September 2026.</p>
+<p>Grepp is a lifting log. Your training log is a text file, <code>training.md</code>, that you own. The developer of Grepp runs no server and receives nothing from the app: no log, no account, no analytics, no crash reports, no advertising identifiers.</p>
+
+<h2>What the app stores on your phone</h2>
+<ul>
+<li>Your log, your brief files (<code>coaching.md</code>, <code>goals.md</code>, <code>program.md</code>, <code>research.md</code>) and the app's settings.</li>
+<li>Keys and tokens you paste in — a GitHub token, a Claude API key, a Strava client ID and secret and the Strava tokens that follow — in the iOS Keychain.</li>
+<li>The exercise in progress, the rest clock and the Coach conversation, so an app that is killed resumes where it was.</li>
+</ul>
+<p>None of this leaves the phone except as described below, and all of it is deleted with the app.</p>
+
+<h2>Where your data goes, and only when you choose</h2>
+<p><strong>iCloud Drive.</strong> If you keep the log in iCloud Drive, Apple syncs the file between your devices under your Apple Account. Apple's terms apply.</p>
+<p><strong>GitHub.</strong> If you keep the log in a GitHub repository, every save is a commit to that repository over TLS, using a token you created. GitHub's terms apply. The repository can be private.</p>
+<p><strong>Anthropic (the Coach).</strong> When you ask the Coach a question, the app sends your question, your log, your brief files and the session in progress to <code>api.anthropic.com</code> over TLS, using a Claude API key you created in your own Anthropic account. Usage bills to that account. Anthropic's terms and privacy policy apply to what it does with API requests. The Coach never sends anything until you tap send, and a message with a DOI or link in it also lets the model fetch that paper from journal sites, PubMed, preprint servers or doi.org for that one answer.</p>
+<p><strong>Apple Health.</strong> If you turn on Save sessions to Health, the app writes each day's lifting to Apple Health on your phone as a strength-training workout with its start and end time. Nothing is read from Health, and Health data stays under Apple's Health privacy terms on your device.</p>
+<p><strong>Strava.</strong> If you connect Strava and tap Post, the app sends that day's lifts and a summary to Strava as an activity, using tokens from your own Strava account. Nothing is read back from Strava.</p>
+<p>You can stop any of these by removing the key, token or connection in Settings, or by deleting the app.</p>
+
+<h2>What the app does not do</h2>
+<ul>
+<li>No tracking, no advertising, no fingerprinting, no third-party SDKs.</li>
+<li>No account with the developer. There is nothing to sign up for.</li>
+<li>No data collected by the developer, so nothing for the developer to sell, share or lose.</li>
+</ul>
+
+<h2>Notifications and Live Activities</h2>
+<p>The app can show a rest-timer notification and a Live Activity on the lock screen. Both are scheduled on the phone and involve no server.</p>
+
+<h2>This website</h2>
+<p>getgrepp.app is a static site on GitHub Pages. It sets no cookies and runs no analytics; the only thing it keeps is your light or dark choice, in your own browser. GitHub, which serves it, may log visits as described in its own privacy statement.</p>
+
+<h2>Children</h2>
+<p>Grepp is not directed at children under 13.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the date at the top changes with it, and the file's history is in the <a href="https://github.com/christoffermattssonlangseth/grepp">repository</a>.</p>
+
+<h2>Contact</h2>
+<p>Open an issue at <a href="https://github.com/christoffermattssonlangseth/grepp/issues">github.com/christoffermattssonlangseth/grepp/issues</a>.</p>
+</div></main>
+<footer class="page-foot"><div class="wrap"><span>Grepp · <a href="./">getgrepp.app</a> · <a href="support.html">Support</a> · <a href="privacy.html">Privacy</a></span><span>Made in Sweden by Christoffer Mattsson Langseth.</span></div></footer>
+</body>
+</html>

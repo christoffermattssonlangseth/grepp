@@ -1,0 +1,40 @@
+# Publishes the website (site/: the home page, privacy and support pages) to GitHub Pages
+# at https://getgrepp.app. Set up like Styrman's and Bylta's: the custom domain is in
+# site/CNAME and in the repository's Settings ▸ Pages; DNS is described in site/README.md.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  # Upload and deploy are separate jobs (GitHub's own template): deploying in the same
+  # job sometimes found no artifact yet ("No artifacts named github-pages were found").
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
